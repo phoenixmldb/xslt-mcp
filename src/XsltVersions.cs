@@ -49,6 +49,16 @@ public static class XsltVersions
     }
 
     /// <summary>
+    /// True when a version attribute asks for forwards-compatible processing: a number that is
+    /// not 1.0, 2.0, 3.0 or 4.0 (for example DocBook's "1.1"). False for those four and for a
+    /// value that is not a number.
+    /// </summary>
+    public static bool IsForwardsCompatible(string? value) =>
+        value is not null
+        && decimal.TryParse(value.Trim(), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var d)
+        && d > 0 && d is not (1.0m or 2.0m or 3.0m or 4.0m);
+
+    /// <summary>
     /// The XSLT version in which a corpus <c>since</c> value is available: "3.1" (XPath 3.1)
     /// is XSLT 3.0. Null for an empty or unreadable value.
     /// </summary>

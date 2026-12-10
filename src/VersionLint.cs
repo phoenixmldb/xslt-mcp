@@ -47,6 +47,10 @@ public sealed record VersionLintResult(string? DeclaredVersion, string? Source, 
 /// by expanded QName against the corpus.</item>
 /// <item>XPath syntax markers (<see cref="SyntaxRules"/>).</item>
 /// </list></para>
+/// <para>Not reported: elements and attributes under forwards-compatible processing (a version
+/// other than 1.0, 2.0, 3.0 or 4.0, such as DocBook's version="1.1"); anything in an element that
+/// has an xsl:fallback child (its xsl:fallback is checked); and anything guarded by
+/// element-available() or function-available() in an xsl:if / xsl:when test or a use-when.</para>
 /// <para>Limits of the scan. Expressions are scanned with patterns, not parsed: string literals
 /// and comments are removed first, but an element named like a keyword (a step called
 /// <c>if</c> followed by "(") or an occurrence indicator directly followed by a name
@@ -255,7 +259,13 @@ public static class VersionLint
 
         var findings = new List<VersionFinding>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        Walk(doc.Root, declared, fixedVersion: source == "parameter", expandText: false, index, findings, seen);
+        var fixedVersion = source == "parameter";
+        var rootVersion = doc.Root.Name.NamespaceName == XslNamespace
+            ? doc.Root.Attribute("version")?.Value
+            : doc.Root.Attribute(XName.Get("version", XslNamespace))?.Value;
+        Walk(doc.Root, declared, fixedVersion, expandText: false,
+            forwardsCompatible: !fixedVersion && XsltVersions.IsForwardsCompatible(rootVersion),
+            guarded: false, index, findings, seen);
         return new VersionLintResult(declared, source, findings);
     }
 
@@ -275,17 +285,36 @@ public static class VersionLint
     }
 
     private static void Walk(XElement element, string version, bool fixedVersion, bool expandText,
-        SpecIndex index, List<VersionFinding> findings, HashSet<string> seen)
+        bool forwardsCompatible, bool guarded,
+        SpecIndex index, List<VersionFinding> allFindings, HashSet<string> allSeen)
     {
         var isXsl = element.Name.NamespaceName == XslNamespace;
 
-        // A nested [xsl:]version sets the version for its subtree (XSLT 3.0 §3.9).
+        // A nested [xsl:]version sets the version for its subtree (XSLT 3.0 §3.9). A version
+        // that is not 1.0, 2.0, 3.0 or 4.0 (DocBook's version="1.1") asks for forwards-compatible
+        // processing: elements and attributes the version does not have are then not errors.
         if (!fixedVersion)
         {
             var local = isXsl ? element.Attribute("version") : element.Attribute(XName.Get("version", XslNamespace));
             if (XsltVersions.FromAttribute(local?.Value) is { } nested)
+            {
                 version = nested;
+                forwardsCompatible = XsltVersions.IsForwardsCompatible(local!.Value);
+            }
         }
+
+        // Guarded code is not an error either: an element with an xsl:fallback child, and the
+        // content of an xsl:if / xsl:when test or the element of a use-when that asks
+        // element-available() or function-available(). Inside xsl:fallback the outer guard holds.
+        var availabilityGuard = HasAvailabilityGuard(element, isXsl);
+        var guardedSelf = guarded || availabilityGuard
+            || element.Elements(XName.Get("fallback", XslNamespace)).Any();
+        var fallbackGuard = guarded || availabilityGuard;
+        var findings = guardedSelf ? [] : allFindings;
+        var seen = guardedSelf ? [] : allSeen;
+        // Elements and attributes: not reported in forwards-compatible mode.
+        var structFindings = forwardsCompatible ? [] : findings;
+        var structSeen = forwardsCompatible ? [] : seen;
 
         var expandAttr = isXsl ? element.Attribute("expand-text") : element.Attribute(XName.Get("expand-text", XslNamespace));
         if (expandAttr is not null)
@@ -297,7 +326,7 @@ public static class VersionLint
             var entry = index.Lookup("instruction", "xsl:" + localName);
             string? since = entry is not null ? XsltVersions.ToXslt(entry.Since) : ExtraElements.GetValueOrDefault(localName);
             if (since is not null && XsltVersions.Compare(since, version) > 0)
-                Add(findings, seen, "xsl:" + localName, $"XSLT {since}", since, version, element);
+                Add(structFindings, structSeen, "xsl:" + localName, $"XSLT {since}", since, version, element);
 
             foreach (var attr in element.Attributes())
             {
@@ -307,7 +336,7 @@ public static class VersionLint
                 if (name.StartsWith('_'))
                 {
                     if (XsltVersions.Compare("3.0", version) > 0)
-                        Add(findings, seen, $"shadow attribute {name} on xsl:{localName}", "XSLT 3.0", "3.0", version, attr);
+                        Add(structFindings, structSeen, $"shadow attribute {name} on xsl:{localName}", "XSLT 3.0", "3.0", version, attr);
                     if (attr.Value.Contains('{', StringComparison.Ordinal))
                         CheckAvt(attr.Value, element, version, attr, index, findings, seen);
                     continue;
@@ -315,7 +344,7 @@ public static class VersionLint
                 var rule = AttributeRules.GetValueOrDefault(localName + "/" + name)
                     ?? AttributeRules.GetValueOrDefault("*/" + name);
                 if (rule is not null && XsltVersions.Compare(rule, version) > 0)
-                    Add(findings, seen, $"@{name} on xsl:{localName}", $"XSLT {rule}", rule, version, attr);
+                    Add(structFindings, structSeen, $"@{name} on xsl:{localName}", $"XSLT {rule}", rule, version, attr);
 
                 if (ExpressionAttributes.Contains(name))
                     CheckExpression(attr.Value, element, version, attr, index, findings, seen);
@@ -334,7 +363,7 @@ public static class VersionLint
                     var name = attr.Name.LocalName;
                     var rule = name.StartsWith('_') ? "3.0" : LiteralResultAttributeRules.GetValueOrDefault(name);
                     if (rule is not null && XsltVersions.Compare(rule, version) > 0)
-                        Add(findings, seen, name.StartsWith('_') ? $"shadow attribute xsl:{name}" : $"@xsl:{name} on a literal result element",
+                        Add(structFindings, structSeen, name.StartsWith('_') ? $"shadow attribute xsl:{name}" : $"@xsl:{name} on a literal result element",
                             $"XSLT {rule}", rule, version, attr);
                     continue;
                 }
@@ -348,13 +377,27 @@ public static class VersionLint
             switch (node)
             {
                 case XElement child:
-                    Walk(child, version, fixedVersion, expandText, index, findings, seen);
+                    var isFallback = child.Name == XName.Get("fallback", XslNamespace);
+                    Walk(child, version, fixedVersion, expandText, forwardsCompatible,
+                        isFallback ? fallbackGuard : guardedSelf, index, allFindings, allSeen);
                     break;
                 case XText text when expandText && text.Value.Contains('{', StringComparison.Ordinal):
                     CheckAvt(text.Value, element, version, text, index, findings, seen);
                     break;
             }
         }
+    }
+
+    private static bool HasAvailabilityGuard(XElement element, bool isXsl)
+    {
+        static bool Asks(string? expr) => expr is not null
+            && (expr.Contains("element-available", StringComparison.Ordinal)
+                || expr.Contains("function-available", StringComparison.Ordinal));
+
+        var useWhen = isXsl ? element.Attribute("use-when") : element.Attribute(XName.Get("use-when", XslNamespace));
+        if (Asks(useWhen?.Value))
+            return true;
+        return isXsl && element.Name.LocalName is "if" or "when" && Asks(element.Attribute("test")?.Value);
     }
 
     /// <summary>Checks the expressions inside an attribute or text value template.</summary>
