@@ -2,6 +2,8 @@
 
 An MCP server for XSLT — spec reference lookup, stylesheet validation, and XSLT/XPath execution powered by the [PhoenixmlDb](https://github.com/phoenixmldb) engine.
 
+<!-- mcp-name: io.github.phoenixmldb/xslt-mcp -->
+
 ## Install
 
 ### Option 1: Self-contained binary (no .NET required)

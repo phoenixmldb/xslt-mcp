@@ -1,6 +1,16 @@
 # xslt-mcp release notes
 
-## 3.3.1
+## 3.3.2
+
+A server-only release on the 3.3.0 engines (PhoenixmlDb.Xslt 3.3.0). MCP SDK 2.4.1.
+
+There was no 3.3.1 release of xslt-mcp. 3.3.2 includes everything listed under 3.3.1 below.
+
+- Listed in the MCP Registry as `io.github.phoenixmldb/xslt-mcp`; NuGet MCP server package type.
+  The package carries the registry entry at `.mcp/server.json`, so NuGet.org shows it as an MCP
+  server, with a client configuration that starts it with `dnx xslt-mcp`.
+
+## 3.3.1 (not released; included in 3.3.2)
 
 A server-only release on the 3.3.0 engines (PhoenixmlDb.Xslt 3.3.0). MCP SDK 2.4.1.
 
