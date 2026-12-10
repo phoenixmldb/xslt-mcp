@@ -56,8 +56,10 @@ A server-only release on the 3.3.0 engines (PhoenixmlDb.Xslt 3.3.0). MCP SDK 2.4
   read. Corrected versions: `fn:true`, `fn:false` and `fn:format-number` are 1.0, `fn:doc` is
   2.0, `fn:apply` is 3.1. The `xsl:stream` page says it is the draft name for
   `xsl:source-document`.
-- **Command line.** An unknown option is an error (exit code 2, with the usage text); `--help`
-  prints the options.
+- **Command line.** `--help` prints the options. An unknown option is ignored, with the line
+  `xslt-mcp: unknown option <option> ignored` on stderr, so existing client configurations keep
+  working. A bad value for a known option (for example `--timeout x`) stops the server with exit
+  code 2 and the usage text.
 
 ## 1.5.0 - 2026-08-30
 

@@ -97,6 +97,9 @@ those names or the request's own host. Anything else gets `403 Forbidden`.
 | `--version` | Print the server and engine versions. |
 | `--help` | Print the options. |
 
+An unknown option is ignored with a line on stderr (`xslt-mcp: unknown option <option> ignored`).
+A bad value for a known option, such as `--timeout x`, stops the server with exit code 2.
+
 ## Access by the run tools
 
 `xslt_transform`, `xslt_apply`, `xslt_test` and `xpath_evaluate` read nothing outside their

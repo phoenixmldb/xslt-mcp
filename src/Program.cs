@@ -35,6 +35,9 @@ catch (ArgumentException ex)
     return 2;
 }
 
+foreach (var ignored in options.IgnoredOptions)
+    await Console.Error.WriteLineAsync($"xslt-mcp: unknown option {ignored} ignored");
+
 if (options.ShowHelp)
 {
     Console.WriteLine(ServerOptions.Usage);

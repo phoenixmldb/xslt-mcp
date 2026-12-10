@@ -29,6 +29,13 @@ public sealed class ServerOptions
 
     public TimeSpan Timeout { get; private set; } = RunAccess.DefaultTimeout;
 
+    /// <summary>
+    /// Options that were not recognized and were ignored, in order. Older client configurations
+    /// can pass options that earlier versions handed to the host configuration; they must still
+    /// start the server.
+    /// </summary>
+    public List<string> IgnoredOptions { get; } = [];
+
     /// <summary>A spec corpus directory to load instead of the embedded one; null for the embedded corpus.</summary>
     public string? CorpusPath { get; private set; }
 
@@ -48,7 +55,10 @@ public sealed class ServerOptions
           --help                  Print this text and exit.
         """;
 
-    /// <summary>Parses the command line. Throws <see cref="ArgumentException"/> on a bad option.</summary>
+    /// <summary>
+    /// Parses the command line. Throws <see cref="ArgumentException"/> on a bad value for a known
+    /// option. An unknown option is not an error: it is added to <see cref="IgnoredOptions"/>.
+    /// </summary>
     public static ServerOptions Parse(IReadOnlyList<string> args, string? specPathEnvironment = null)
     {
         var o = new ServerOptions { CorpusPath = string.IsNullOrWhiteSpace(specPathEnvironment) ? null : specPathEnvironment };
@@ -100,7 +110,8 @@ public sealed class ServerOptions
                     o.CorpusPath = Value(ref i, a);
                     break;
                 default:
-                    throw new ArgumentException($"Unknown option '{a}'.");
+                    o.IgnoredOptions.Add(a);
+                    break;
             }
         }
 
