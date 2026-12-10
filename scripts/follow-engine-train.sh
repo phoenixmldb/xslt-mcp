@@ -12,10 +12,10 @@
 #
 # Reads nuget.org, not git tags, so it follows what a consumer can actually install.
 #
-# The release tag is never an existing one. Normally it is v<train>. When that tag is taken
-# (a server-only patch such as v3.3.1 on engine 3.3.0 went out before engine train 3.3.1), the
-# tag is the next free patch of the same major.minor (v3.3.2), which check-release-train.sh
-# accepts because the engine pin (3.3.1) is not ahead of it. Re-using or moving a published tag
+# The release tag is never an existing one. Normally it is v<train>. When the train already has
+# a tag at or above it (a server-only patch such as v3.3.1 on engine 3.3.0 went out before
+# engine train 3.3.1), the tag is the next patch above the highest one in that train (v3.3.2),
+# which check-release-train.sh accepts because the engine pin (3.3.1) is not ahead of it. Re-using or moving a published tag
 # would change what an already-released version means.
 #
 # Prints "version=<engine train>", "tag=<release version>" and "changed=true|false" for
@@ -44,15 +44,9 @@ if ! stable_versions "$engine" | grep -qx "$train"; then
   echo "$engine $train is not on nuget.org; train $train does not include it"; out false; exit 0
 fi
 
-# The first free tag at or above v<train> in the same major.minor.
-tag_taken() { git rev-parse -q --verify "refs/tags/v$1" >/dev/null; }
-IFS=. read -r tmaj tmin tpat <<<"$train"
-[[ "$tmaj.$tmin.$tpat" == "$train" && "$tpat" =~ ^[0-9]+$ ]] \
-  || { echo "follow-engine-train: train $train is not X.Y.Z" >&2; exit 2; }
-p="$tpat"
-while tag_taken "$tmaj.$tmin.$p"; do p=$((p + 1)); done
-tag="$tmaj.$tmin.$p"
-[ "$tag" = "$train" ] || echo "v$train is already tagged here; releasing engine $train as v$tag, the next free patch"
+# Never an existing tag, and never below one already made in this train (next-release-tag.sh).
+tag="$("$(dirname "$0")/next-release-tag.sh" "$train")"
+[ "$tag" = "$train" ] || echo "train $train already has a tag at or above v$train; releasing engine $train as v$tag"
 if [ "$(printf '%s\n%s\n' "$pin" "$train" | sort -V | tail -1)" != "$train" ]; then
   echo "pin $pin is AHEAD of train $train; leaving it alone"; out false; exit 0
 fi

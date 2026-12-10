@@ -6,8 +6,8 @@
 # dispatch ci.yml on that tag.
 #
 # The tag is never one that exists. It is v<train>, or, when a server-only patch already took
-# that tag (v3.3.1 on engine 3.3.0, before engine train 3.3.1), the next free patch of the same
-# train (v3.3.2). follow-engine-train.sh picks it from the local tags; the push step checks the
+# that tag (v3.3.1 on engine 3.3.0, before engine train 3.3.1), the next patch above the highest
+# tag of the same train (v3.3.2). follow-engine-train.sh picks it from the local tags; the push step checks the
 # remote again and stops, naming the tag, if it was taken in between. A published tag is never
 # moved or reused: that would change what a released version means. ci.yml then publishes the NuGet tool and the release binaries exactly as
 # for a hand-made tag. Nothing is pushed unless the build and tests pass on the new engine.
@@ -73,9 +73,10 @@ jobs:
 
           Automated by follow-engine-train.yml: the engine train $V finished (xquery4 $V is on
           nuget.org), and this server builds and passes its tests on it."
-          git push origin HEAD:main
           git tag -a "v$T" -m "xslt-mcp $T, engine train $V"
-          git push origin "v$T"
+          # One atomic push: main and the tag land together or not at all, so a refused tag
+          # cannot leave the pin bumped on main with no release.
+          git push --atomic origin HEAD:main "refs/tags/v$T"
 
       - name: Publish (dispatch ci.yml on the tag)
         if: steps.sync.outputs.changed == 'true'

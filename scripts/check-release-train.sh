@@ -28,6 +28,9 @@ version="${1:-}"
 props="${2:-Directory.Packages.props}"
 [ -n "$version" ] || { echo "usage: check-release-train.sh <release-version> [props]"; exit 2; }
 version="${version#v}"
+# X.Y.Z with no leading zeros: "3.3.01" is not a version NuGet or git sorts the same way.
+[[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] \
+  || { echo "check-release-train: '$version' is not X.Y.Z (numbers without leading zeros)"; exit 2; }
 [ -f "$props" ] || { echo "check-release-train: no $props here"; exit 2; }
 
 # Which pins are train-locked. A marker locks the NEXT PhoenixmlDb PackageVersion line and
@@ -46,9 +49,9 @@ locked_ids=$(awk '
 # anything else (a prerelease suffix, a 4-part CI version) is not a match, so it fails closed.
 same_train_not_ahead() {
   local pin="$1" tag="$2"
-  [[ "$pin" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || return 1
+  [[ "$pin" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || return 1
   local pmaj="${BASH_REMATCH[1]}" pmin="${BASH_REMATCH[2]}" ppat="${BASH_REMATCH[3]}"
-  [[ "$tag" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || return 1
+  [[ "$tag" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || return 1
   local tmaj="${BASH_REMATCH[1]}" tmin="${BASH_REMATCH[2]}" tpat="${BASH_REMATCH[3]}"
   [ "$pmaj" -eq "$tmaj" ] && [ "$pmin" -eq "$tmin" ] && [ "$ppat" -le "$tpat" ]
 }
