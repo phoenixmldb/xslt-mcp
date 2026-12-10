@@ -16,7 +16,13 @@ maj="${BASH_REMATCH[1]}" min="${BASH_REMATCH[2]}" pat="${BASH_REMATCH[3]}"
 
 highest=-1
 while read -r t; do
-  [[ "$t" =~ ^v$maj\.$min\.$num$ ]] || continue
+  [ -n "$t" ] || continue
+  # Every tag of this train must be plain vX.Y.Z: a prerelease or a leading zero (v3.3.5-rc.1,
+  # v3.3.07) means the train's history is not what this script can reason about. Stop.
+  if ! [[ "$t" =~ ^v$maj\.$min\.$num$ ]]; then
+    echo "next-release-tag: tag '$t' in train $maj.$min is not a plain vX.Y.Z; resolve it by hand" >&2
+    exit 2
+  fi
   p="${BASH_REMATCH[1]}"
   [ "$p" -gt "$highest" ] && highest="$p"
 done < <(git tag -l "v$maj.$min.*")

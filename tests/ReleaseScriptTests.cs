@@ -79,4 +79,45 @@ public sealed class ReleaseScriptTests : IDisposable
         Assert.Contains("git push --atomic origin HEAD:main", yml, StringComparison.Ordinal);
         Assert.DoesNotContain("git push origin HEAD:main", yml, StringComparison.Ordinal);
     }
+
+    [Theory]
+    [InlineData("v3.3.07")]
+    [InlineData("v3.3.5-rc.1")]
+    public void NextTag_StopsOnATagThatIsNotPlainXYZ(string odd)
+    {
+        Tags("v3.3.0", odd);
+        var (exit, output) = Run(_git.FullName, "bash", Path.Combine(RepoRoot, "scripts", "next-release-tag.sh"), "3.3.1");
+        Assert.True(exit == 2, $"exit {exit}: {output}");
+        Assert.Contains(odd, output, StringComparison.Ordinal);
+    }
+
+    private (int Exit, string Output) CheckTrain(string pin, string version)
+    {
+        var props = Path.Combine(_git.FullName, "Directory.Packages.props");
+        File.WriteAllText(props, $"""
+            <Project><ItemGroup>
+              <!-- check-pins: train-locked -->
+              <PackageVersion Include="PhoenixmlDb.Xslt" Version="{pin}" />
+            </ItemGroup></Project>
+            """);
+        return Run(RepoRoot, "bash", Path.Combine(RepoRoot, "scripts", "check-release-train.sh"), version, props);
+    }
+
+    [Theory]
+    [InlineData("3.3.0-rc.1", "3.3.1")]
+    [InlineData("3.3.00", "3.3.1")]
+    [InlineData("3.3.0", "3.3.1-rc.1")]
+    [InlineData("3.3.0", "3.3.01")]
+    public void CheckReleaseTrain_RefusesPrereleasesAndLeadingZeros_InPinsAndTags(string pin, string version)
+    {
+        var (exit, output) = CheckTrain(pin, version);
+        Assert.True(exit != 0, output);
+    }
+
+    [Fact]
+    public void CheckReleaseTrain_AcceptsAServerPatchOnTheSameTrain()
+    {
+        var (exit, output) = CheckTrain("3.3.0", "3.3.1");
+        Assert.True(exit == 0, output);
+    }
 }
