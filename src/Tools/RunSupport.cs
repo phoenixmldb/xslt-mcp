@@ -76,32 +76,64 @@ internal static class RunSupport
 
     /// <summary>
     /// Maps an exception from a run to a failure result, or returns null when it is not one
-    /// the tools report as a result (the caller rethrows it).
+    /// the tools report as a result (the caller rethrows it). The engine's own error code is
+    /// kept. The access hint is added only when the policy refused a read: the exception is a
+    /// <see cref="ResourceAccessDeniedException"/>, or <paramref name="inputs"/> recorded a
+    /// refused location during the run. Message text is not used to decide it.
     /// </summary>
-    internal static TransformResult? MapFailure(Exception ex) => ex switch
+    internal static TransformResult? MapFailure(Exception ex, InlineDocuments? inputs)
     {
-        RunTimeoutException t => TransformResult.Failure([new TransformError("XMCP0004", t.Message, null, null, null, null)]),
-        ResourceAccessDeniedException d => TransformResult.Failure([new TransformError("XMCP0007", WithAccessHint(d.Message), null, null, null, null)]),
-        ArgumentException a when a.Message.StartsWith("XMCP0003", StringComparison.Ordinal) =>
-            TransformResult.Failure([new TransformError("XMCP0003", a.Message, null, null, null, null)]),
-        XsltException x => TransformResult.Failure(WithAccessHint(XsltErrorMapper.ToErrors(x))),
-        XQueryParseException p => TransformResult.Failure(XsltErrorMapper.ToErrors(p)),
-        PhoenixmlDb.XQuery.Execution.XQueryRuntimeException r => TransformResult.Failure([new TransformError(
-            r.ErrorCode?.ToString() is { Length: > 0 } c ? c : XsltErrorMapper.ExtractErrorCode(r.Message, "XPDY0000"),
-            WithAccessHint(r.Message), null, null, null, null)]),
-        System.Xml.XmlException xml => TransformResult.Failure(XsltErrorMapper.ToErrors(xml)),
-        _ => null,
-    };
+        var refused = inputs is { Refused.Count: > 0 } || HasDeniedCause(ex) || PolicyRefusesNamedLocation(ex, inputs);
+        string Hint(string message) => refused ? message + AccessHint : message;
+
+        return ex switch
+        {
+            RunTimeoutException t => TransformResult.Failure([new TransformError("XMCP0004", t.Message, null, null, null, null)]),
+            ResourceAccessDeniedException d => TransformResult.Failure([new TransformError("XMCP0007", d.Message + AccessHint, null, null, null, null)]),
+            ArgumentException a when a.Message.StartsWith("XMCP0003", StringComparison.Ordinal) =>
+                TransformResult.Failure([new TransformError("XMCP0003", a.Message, null, null, null, null)]),
+            XsltException x => TransformResult.Failure(XsltErrorMapper.ToErrors(x).Select(e => e with { Message = Hint(e.Message) }).ToArray()),
+            XQueryParseException p => TransformResult.Failure(XsltErrorMapper.ToErrors(p)),
+            PhoenixmlDb.XQuery.Execution.XQueryRuntimeException r => TransformResult.Failure([new TransformError(
+                r.ErrorCode?.ToString() is { Length: > 0 } c ? c : XsltErrorMapper.ExtractErrorCode(r.Message, "XPDY0000"),
+                Hint(r.Message), null, null, null, null)]),
+            System.Xml.XmlException xml => TransformResult.Failure(XsltErrorMapper.ToErrors(xml)),
+            _ => null,
+        };
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex PolicyRefusal = new(
+        @"Resource policy denied (?<kind>[A-Za-z]+) access to '(?<uri>[^']+)'",
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// Some engine paths authorize before the host resolver is asked, and wrap the refusal in an
+    /// XTSE/FOUT error without its cause. There the refused location is read from the refusal and
+    /// put to this run's policy again: the hint is added only when the policy itself does not
+    /// allow that location for that access. Text alone never decides it.
+    /// </summary>
+    private static bool PolicyRefusesNamedLocation(Exception ex, InlineDocuments? inputs)
+    {
+        if (inputs?.Policy is not { } policy)
+            return false;
+        var m = PolicyRefusal.Match(ex.Message);
+        if (!m.Success || !Enum.TryParse<ResourceAccessKind>(m.Groups["kind"].Value, out var kind) || kind == ResourceAccessKind.None)
+            return false;
+        var uri = ResourcePolicy.Resolve(m.Groups["uri"].Value);
+        if (uri is null || !uri.IsAbsoluteUri)
+            return false;
+        try { return !policy.IsAllowed(uri, kind); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { return true; }
+    }
+
+    private static bool HasDeniedCause(Exception ex)
+    {
+        for (var e = ex; e is not null; e = e.InnerException)
+            if (e is ResourceAccessDeniedException)
+                return true;
+        return false;
+    }
 
     private const string AccessHint =
         " Runs read no files and no network unless the server was started with --allow-root <dir> or --allow-network; pass the content in the 'documents' argument instead.";
-
-    private static string WithAccessHint(string message) =>
-        message.Contains("resource policy", StringComparison.OrdinalIgnoreCase)
-        || message.Contains("not allowed", StringComparison.OrdinalIgnoreCase)
-            ? message + AccessHint
-            : message;
-
-    private static TransformError[] WithAccessHint(TransformError[] errors) =>
-        errors.Select(e => e with { Message = WithAccessHint(e.Message) }).ToArray();
 }

@@ -116,15 +116,17 @@ internal static class XsltErrorMapper
         return (preloaded, inline);
     }
 
-    // Extract "XTSE0010" from messages like "XTSE0010: element xsl:doit is not allowed here"
+    private static readonly System.Text.RegularExpressions.Regex LeadingCode = new(
+        @"^\s*(?:[A-Za-z_][\w.\-]*:)?(?<code>[A-Z]{4}[0-9]{4})(?=[:\s]|$)",
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// The error code at the start of an engine message: any QName-shaped code, with or without
+    /// a prefix ("XTSE0010: …", "FOUT1170: …", "err:XPTY0004: …"); otherwise <paramref name="fallback"/>.
+    /// </summary>
     internal static string ExtractErrorCode(string message, string fallback)
     {
-        if (message.Length >= 8 && message[0] == 'X')
-        {
-            var colonIdx = message.IndexOf(':');
-            if (colonIdx is 8 or 9)
-                return message[..colonIdx];
-        }
-        return fallback;
+        var m = LeadingCode.Match(message);
+        return m.Success ? m.Groups["code"].Value : fallback;
     }
 }

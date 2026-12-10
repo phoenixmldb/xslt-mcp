@@ -16,6 +16,13 @@ namespace XsltMcpServer;
 public sealed class InlineDocuments : ResourceResolverBase
 {
     private readonly Dictionary<string, string> _byUri = new(StringComparer.Ordinal);
+    private readonly System.Collections.Concurrent.ConcurrentQueue<string> _refused = new();
+
+    /// <summary>The policy this resolver serves, set by <see cref="RunAccess.BuildPolicy"/>.</summary>
+    internal ResourcePolicy? Policy { get; set; }
+
+    /// <summary>Locations this run asked for that the policy does not allow.</summary>
+    public IReadOnlyCollection<string> Refused => _refused;
 
     public int Count => _byUri.Count;
 
@@ -42,7 +49,10 @@ public sealed class InlineDocuments : ResourceResolverBase
         var baseUri = request.BaseUri;
         var content = Find(request.Location, baseUri);
         if (content is null)
+        {
+            NoteIfRefused(request.Location, baseUri, request.Access);
             return null;
+        }
         var uri = Uri.TryCreate(request.Location, UriKind.Absolute, out var abs)
             ? abs
             : new Uri(baseUri ?? XsltErrorMapper.SyntheticBaseUri, request.Location);
@@ -50,18 +60,71 @@ public sealed class InlineDocuments : ResourceResolverBase
     }
 
     /// <inheritdoc />
-    public override bool? IsAvailable(ResourceRequest request) =>
-        Find(request.Location, request.BaseUri) is not null ? true : null;
+    public override bool? IsAvailable(ResourceRequest request)
+    {
+        if (Find(request.Location, request.BaseUri) is not null)
+            return true;
+        NoteIfRefused(request.Location, request.BaseUri, request.Access);
+        return null;
+    }
 
     /// <inheritdoc />
-    public override string? ResolveText(string uri, string? encoding) => Find(uri, null);
+    public override string? ResolveText(string uri, string? encoding) => FindOrNote(uri, ResourceAccessKind.ReadText);
 
     /// <inheritdoc />
-    public override bool IsTextAvailable(string uri) => Find(uri, null) is not null;
+    public override bool IsTextAvailable(string uri) => FindOrNote(uri, ResourceAccessKind.ReadText) is not null;
 
     /// <inheritdoc />
-    public override bool IsDocumentAvailable(string uri) => Find(uri, null) is not null;
+    public override bool IsDocumentAvailable(string uri) => FindOrNote(uri, ResourceAccessKind.ReadDocument) is not null;
 
     /// <inheritdoc />
-    public override string? ResolveStylesheetModule(string href, Uri? baseUri) => Find(href, baseUri);
+    public override PhoenixmlDb.Xdm.Nodes.XdmDocument? ResolveDocument(string uri, ResourceAccessKind access)
+    {
+        FindOrNote(uri, access);
+        return null; // inline documents are served as content (ResolveContent), never as nodes
+    }
+
+    /// <inheritdoc />
+    public override IEnumerable<PhoenixmlDb.Xdm.Nodes.XdmNode>? ResolveCollection(string? uri)
+    {
+        if (uri is not null)
+            NoteIfRefused(uri, null, ResourceAccessKind.ReadCollection);
+        return null;
+    }
+
+    private string? FindOrNote(string uri, ResourceAccessKind access)
+    {
+        var content = Find(uri, null);
+        if (content is null)
+            NoteIfRefused(uri, null, access);
+        return content;
+    }
+
+    /// <inheritdoc />
+    public override string? ResolveStylesheetModule(string href, Uri? baseUri)
+    {
+        var content = Find(href, baseUri);
+        if (content is null)
+            NoteIfRefused(href, baseUri, ResourceAccessKind.ImportStylesheet);
+        return content;
+    }
+
+    /// <summary>
+    /// Records a location the engine is about to load that the policy refuses. The engine turns a
+    /// refusal into its own error (XTSE0165, FODC0002, FOUT1170 …) and drops the cause; this record
+    /// is how the tools know the policy, not the stylesheet, stopped the run.
+    /// </summary>
+    private void NoteIfRefused(string location, Uri? baseUri, ResourceAccessKind access)
+    {
+        if (Policy is null || string.IsNullOrEmpty(location) || access == ResourceAccessKind.None)
+            return;
+        var uri = ResourcePolicy.Resolve(location, baseUri);
+        if (uri is null || !uri.IsAbsoluteUri)
+            return;
+        bool allowed;
+        try { allowed = Policy.IsAllowed(uri, access); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { allowed = false; }
+        if (!allowed)
+            _refused.Enqueue(location);
+    }
 }

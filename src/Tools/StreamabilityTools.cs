@@ -23,8 +23,11 @@ public static class StreamabilityTools
         "the actual transform. " +
         "Mode name '#default' means the unnamed default mode.")]
     public static async Task<string> Explain(
-        [Description("XSLT stylesheet (complete XML)")] string stylesheet)
+        [Description("XSLT stylesheet (complete XML)")] string stylesheet,
+        RunAccess? access = null,
+        CancellationToken cancellationToken = default)
     {
+        access ??= RunAccess.Default;
         // Phase 1: First try to load the whole stylesheet. If it fails with a non-streamability
         // error (e.g. parse error, invalid XSLT), return that error immediately.
         // If it succeeds, we know all templates are streamability-compliant.
@@ -51,8 +54,14 @@ public static class StreamabilityTools
         // XTSE3430 errors are surfaced per-template via per-template probing below.
         try
         {
-            var t = new XsltTransformer { ResourcePolicy = RunAccess.Default.BuildPolicy(null) };
-            await t.LoadStylesheetAsync(stylesheet);
+            var t = new XsltTransformer { ResourcePolicy = access.BuildPolicy(new InlineDocuments()) };
+            await RunSupport.WithTimeoutAsync(
+                ct => access.CompileAsync(async () => { await t.LoadStylesheetAsync(stylesheet); return true; }, ct),
+                access.Timeout, cancellationToken);
+        }
+        catch (RunSupport.RunTimeoutException ex)
+        {
+            return JsonSerializer.Serialize(RunSupport.MapFailure(ex, null), XsltErrorMapper.JsonOpts);
         }
         catch (XsltException ex) when (ex.Message.Contains("XTSE3430"))
         {
@@ -107,7 +116,7 @@ public static class StreamabilityTools
             foreach (var tmplEl in templates)
             {
                 var matchAttr = tmplEl.Attribute("match")?.Value ?? "(named template)";
-                var reason = await ProbeTemplateAsync(xdoc, modeName, tmplEl);
+                var reason = await ProbeTemplateAsync(xdoc, modeName, tmplEl, access, cancellationToken);
                 if (reason == null)
                 {
                     templateResults.Add(new { match = matchAttr, streamable = true });
@@ -227,7 +236,9 @@ public static class StreamabilityTools
     private static async Task<string?> ProbeTemplateAsync(
         XDocument originalDoc,
         string modeName,
-        XElement templateEl)
+        XElement templateEl,
+        RunAccess access,
+        CancellationToken cancellationToken)
     {
         // Build a minimal probe stylesheet using XDocument, preserving all namespace
         // declarations from the original root so element/attribute names in the template
@@ -265,13 +276,19 @@ public static class StreamabilityTools
 
         try
         {
-            var t = new XsltTransformer { ResourcePolicy = RunAccess.Default.BuildPolicy(null) };
-            await t.LoadStylesheetAsync(probeXml);
+            var t = new XsltTransformer { ResourcePolicy = access.BuildPolicy(new InlineDocuments()) };
+            await RunSupport.WithTimeoutAsync(
+                ct => access.CompileAsync(async () => { await t.LoadStylesheetAsync(probeXml); return true; }, ct),
+                access.Timeout, cancellationToken);
             return null; // streamable
         }
         catch (XsltException ex) when (ex.Message.Contains("XTSE3430"))
         {
             return FormatStreamabilityReason(ex.Message);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch
         {

@@ -64,18 +64,19 @@ public static class CompileTools
             return System.Text.Json.JsonSerializer.Serialize(new { ok = true, handle }, XsltErrorMapper.JsonOpts);
 
         access ??= RunAccess.Default;
+        var inputs = new InlineDocuments();
         try
         {
-            var compiled = await RunSupport.WithTimeoutAsync(ct => CompiledStylesheet.CompileAsync(
+            var compiled = await RunSupport.WithTimeoutAsync(ct => access.CompileAsync(() => CompiledStylesheet.CompileAsync(
                 stylesheet, XsltErrorMapper.SyntheticBaseUri,
-                new XsltCompileOptions { ResourcePolicy = access.BuildPolicy(null) }, ct),
+                new XsltCompileOptions { ResourcePolicy = access.BuildPolicy(inputs) }, ct), ct),
                 access.Timeout, cancellationToken);
             Store(handle, compiled, stylesheet);
             return System.Text.Json.JsonSerializer.Serialize(new { ok = true, handle }, XsltErrorMapper.JsonOpts);
         }
-        catch (Exception ex) when (RunSupport.MapFailure(ex) is not null)
+        catch (Exception ex) when (RunSupport.MapFailure(ex, inputs) is { } failure)
         {
-            return RunSupport.Serialize(RunSupport.MapFailure(ex)!);
+            return RunSupport.Serialize(failure);
         }
     }
 
@@ -110,11 +111,13 @@ public static class CompileTools
         var warnings = ExecutionTools.Warnings(VersionLint.CheckStylesheet(entry.Stylesheet, requested, index ?? SpecIndex.Embedded));
 
         var sw = System.Diagnostics.Stopwatch.StartNew();
+        InlineDocuments? inputs = null;
         try
         {
             var output = await RunSupport.WithTimeoutAsync(ct =>
             {
                 var (preloaded, inline) = XsltErrorMapper.BuildInputs(documents);
+                inputs = inline;
                 var t = entry.Compiled.CreateTransformer();
                 t.PreloadedResources = preloaded;
                 t.ResourcePolicy = access.BuildPolicy(inline);
@@ -125,9 +128,9 @@ public static class CompileTools
             return RunSupport.Serialize(
                 TransformResult.Success(output, outputMethod: null, sw.ElapsedMilliseconds) with { Warnings = warnings });
         }
-        catch (Exception ex) when (RunSupport.MapFailure(ex) is not null)
+        catch (Exception ex) when (RunSupport.MapFailure(ex, inputs) is { } failure)
         {
-            return RunSupport.Serialize(RunSupport.MapFailure(ex)! with { Warnings = warnings });
+            return RunSupport.Serialize(failure with { Warnings = warnings });
         }
     }
 }

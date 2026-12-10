@@ -25,7 +25,8 @@ public sealed class RunAccess
     /// <param name="allowedRoots">Directories (any form; canonicalized here) whose files a run may read.</param>
     /// <param name="allowNetwork">Whether a run may read over http and https.</param>
     /// <param name="timeout">The per-run timeout.</param>
-    public RunAccess(IEnumerable<string> allowedRoots, bool allowNetwork, TimeSpan timeout)
+    /// <param name="compileSlots">How many compiles may run at once; default the processor count.</param>
+    public RunAccess(IEnumerable<string> allowedRoots, bool allowNetwork, TimeSpan timeout, int? compileSlots = null)
     {
         ArgumentNullException.ThrowIfNull(allowedRoots);
         if (timeout <= TimeSpan.Zero)
@@ -35,11 +36,51 @@ public sealed class RunAccess
         AllowedRoots = allowedRoots.Select(r => ResourcePolicy.CanonicalPath(Path.GetFullPath(r))).Distinct(StringComparer.Ordinal).ToArray();
         AllowNetwork = allowNetwork;
         Timeout = timeout;
+        var slots = compileSlots ?? Environment.ProcessorCount;
+        if (slots < 1)
+            throw new ArgumentOutOfRangeException(nameof(compileSlots), "At least one compile slot is needed.");
+        _compileGate = new SemaphoreSlim(slots, slots);
     }
 
     public IReadOnlyList<string> AllowedRoots { get; }
 
     public bool AllowNetwork { get; }
+
+    /// <summary>How many compiles this configuration has started.</summary>
+    public int CompilesStarted => _compilesStarted;
+
+    private int _compilesStarted;
+
+    private readonly SemaphoreSlim _compileGate;
+
+    /// <summary>
+    /// Runs a stylesheet compile in a bounded number of slots.
+    /// </summary>
+    /// <remarks>
+    /// The engine does not stop static evaluation (use-when, static parameters) when its
+    /// compile is cancelled; its token is checked only before the parse starts. A compile that
+    /// times out therefore keeps running. It keeps its slot until it really ends, so runaway
+    /// compiles occupy at most the slot count (the processor count by default) and cannot
+    /// fill the thread pool; a later compile waits for a slot within its own timeout.
+    /// </remarks>
+    internal async Task<T> CompileAsync<T>(Func<Task<T>> compile, CancellationToken cancellationToken)
+    {
+        await _compileGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        Task<T> task;
+        try
+        {
+            Interlocked.Increment(ref _compilesStarted);
+            task = compile();
+        }
+        catch
+        {
+            _compileGate.Release();
+            throw;
+        }
+        _ = task.ContinueWith(static (_, gate) => ((SemaphoreSlim)gate!).Release(), _compileGate,
+            CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        return await task.WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
 
     public TimeSpan Timeout { get; }
 
@@ -48,7 +89,7 @@ public sealed class RunAccess
 
     /// <summary>
     /// The policy for one run. <paramref name="documents"/> are the run's inline documents; they
-    /// are served by the server and need no allowance.
+    /// are served by the server and need no allowance, and they record what the policy refused.
     /// </summary>
     public ResourcePolicy BuildPolicy(InlineDocuments? documents)
     {
@@ -73,9 +114,12 @@ public sealed class RunAccess
             }
         }
 
-        if (documents is { Count: > 0 })
-            builder.WithResourceResolver(documents);
-
-        return builder.Build();
+        // Always attached, also with no inline documents: the engine offers every load to it
+        // first, which is how a refusal by this policy is told apart from other errors.
+        documents ??= new InlineDocuments();
+        builder.WithResourceResolver(documents);
+        var policy = builder.Build();
+        documents.Policy = policy;
+        return policy;
     }
 }
