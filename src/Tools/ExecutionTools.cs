@@ -47,6 +47,7 @@ public static class ExecutionTools
                 {
                     PreloadedResources = preloaded,
                     ResourcePolicy = access.BuildPolicy(inline),
+                    MessageListener = inline.OnMessage,
                 };
                 // Use a synthetic base URI so relative doc() references (e.g. "lookup.xml") resolve
                 // to http://xslt-mcp.internal/lookup.xml, which the inline documents serve.
@@ -295,7 +296,7 @@ public static class ExecutionTools
         {
             var output = await RunSupport.WithTimeoutAsync(async ct =>
             {
-                var transformer = new XsltTransformer { ResourcePolicy = access.BuildPolicy(inputs) };
+                var transformer = new XsltTransformer { ResourcePolicy = access.BuildPolicy(inputs), MessageListener = inputs.OnMessage };
                 await access.CompileAsync(async () => { await transformer.LoadStylesheetAsync(stylesheet); return true; }, ct);
                 return await transformer.TransformAsync(xml, ct);
             }, access.Timeout, cancellationToken);

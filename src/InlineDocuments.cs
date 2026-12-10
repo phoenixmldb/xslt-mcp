@@ -21,6 +21,19 @@ public sealed class InlineDocuments : ResourceResolverBase
     /// <summary>The policy this resolver serves, set by <see cref="RunAccess.BuildPolicy"/>.</summary>
     internal ResourcePolicy? Policy { get; set; }
 
+    /// <summary>
+    /// True once xsl:message terminate="yes" ran in this run: its text is the stylesheet's, so
+    /// it never counts as a policy refusal.
+    /// </summary>
+    public bool TerminatedByMessage { get; private set; }
+
+    /// <summary>A message listener for the run's transformer that notes a terminating message.</summary>
+    public void OnMessage(string message, bool terminate)
+    {
+        if (terminate)
+            TerminatedByMessage = true;
+    }
+
     /// <summary>Locations this run asked for that the policy does not allow.</summary>
     public IReadOnlyCollection<string> Refused => _refused;
 

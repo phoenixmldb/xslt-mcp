@@ -59,10 +59,6 @@ public static class StreamabilityTools
                 ct => access.CompileAsync(async () => { await t.LoadStylesheetAsync(stylesheet); return true; }, ct),
                 access.Timeout, cancellationToken);
         }
-        catch (RunSupport.RunTimeoutException ex)
-        {
-            return JsonSerializer.Serialize(RunSupport.MapFailure(ex, null), XsltErrorMapper.JsonOpts);
-        }
         catch (XsltException ex) when (ex.Message.Contains("XTSE3430"))
         {
             // Swallow — the per-template probing will surface more specific reasons
@@ -79,6 +75,11 @@ public static class StreamabilityTools
             return JsonSerializer.Serialize(
                 TransformResult.Failure(XsltErrorMapper.ToErrors(ex)),
                 XsltErrorMapper.JsonOpts);
+        }
+        catch (Exception ex) when (RunSupport.MapFailure(ex, null) is { } failure)
+        {
+            // Timeout, busy, fn:error in a use-when, anything else: a result, never a throw.
+            return JsonSerializer.Serialize(failure, XsltErrorMapper.JsonOpts);
         }
 
         // Phase 3: Build per-mode results

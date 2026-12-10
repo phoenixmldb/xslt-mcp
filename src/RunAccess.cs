@@ -40,6 +40,7 @@ public sealed class RunAccess
         if (slots < 1)
             throw new ArgumentOutOfRangeException(nameof(compileSlots), "At least one compile slot is needed.");
         _compileGate = new SemaphoreSlim(slots, slots);
+        _maxWaiters = MaxWaitersPerSlot * slots;
     }
 
     public IReadOnlyList<string> AllowedRoots { get; }
@@ -51,7 +52,19 @@ public sealed class RunAccess
 
     private int _compilesStarted;
 
+    /// <summary>How many compiles are waiting for a slot now.</summary>
+    public int CompileWaiters => _compileWaiters;
+
+    private int _compileWaiters;
+
     private readonly SemaphoreSlim _compileGate;
+    private readonly int _maxWaiters;
+
+    /// <summary>How many callers may wait for each compile slot; more are refused at once.</summary>
+    public const int MaxWaitersPerSlot = 4;
+
+    /// <summary>Raised when a compile could not get a slot: all in use, or the queue is full.</summary>
+    internal sealed class ServerBusyException() : Exception("server busy: all compile slots are in use; try again");
 
     /// <summary>
     /// Runs a stylesheet compile in a bounded number of slots.
@@ -65,7 +78,28 @@ public sealed class RunAccess
     /// </remarks>
     internal async Task<T> CompileAsync<T>(Func<Task<T>> compile, CancellationToken cancellationToken)
     {
-        await _compileGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        // A full queue is refused at once; a caller that waits and gets no slot within its
+        // time is told the server is busy, not that its (never started) compile timed out.
+        if (!_compileGate.Wait(0))
+        {
+            if (Interlocked.Increment(ref _compileWaiters) > _maxWaiters)
+            {
+                Interlocked.Decrement(ref _compileWaiters);
+                throw new ServerBusyException();
+            }
+            try
+            {
+                await _compileGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                throw new ServerBusyException();
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _compileWaiters);
+            }
+        }
         Task<T> task;
         try
         {

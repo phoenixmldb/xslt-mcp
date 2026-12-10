@@ -121,6 +121,7 @@ public static class CompileTools
                 var t = entry.Compiled.CreateTransformer();
                 t.PreloadedResources = preloaded;
                 t.ResourcePolicy = access.BuildPolicy(inline);
+                t.MessageListener = inline.OnMessage;
                 XsltErrorMapper.ApplyParameters(t, parameters);
                 return t.TransformAsync(sourceXml, ct);
             }, access.Timeout, cancellationToken);
