@@ -13,7 +13,7 @@ A server-only release on the 3.3.0 engines (PhoenixmlDb.Xslt 3.3.0). MCP SDK 2.4
   `xslt_explain_streamability` load modules under the same rules. Start the server with
   `--allow-root <dir>` (repeatable) to allow files below a directory, and with
   `--allow-network` to allow http and https. Content passed in `documents` is always readable,
-  and can now also hold modules for `xsl:include` and `xsl:import`. A refused read is an error
+  and can also hold modules for `xsl:include` and `xsl:import`. A refused read is an error
   that names the location and these options (`XMCP0007`, or the engine's own code such as
   `FODC0002`). `xsl:result-document` never writes a file.
 - **Time limit.** Each run, compile and validate call stops after `--timeout` seconds (default
