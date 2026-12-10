@@ -20,6 +20,9 @@ internal static class RunSupport
         public TimeSpan Timeout { get; } = timeout;
     }
 
+    /// <summary>How long a timed-out call waits for its work to report "busy" instead.</summary>
+    private static readonly TimeSpan BusyReportGrace = TimeSpan.FromSeconds(5);
+
     /// <summary>
     /// Runs <paramref name="work"/> with the server timeout and the MCP request's cancellation.
     /// A timeout raises <see cref="RunTimeoutException"/>; a cancellation by the client
@@ -42,10 +45,12 @@ internal static class RunSupport
         }
         catch (OperationCanceledException) when (!requestToken.IsCancellationRequested && cts.IsCancellationRequested)
         {
-            // A call still waiting for a compile slot fails with "busy" on the same token; let it
-            // report that, rather than a timeout of work that never started.
+            // A call still waiting for a compile slot fails with "busy" on the same token, at once
+            // (the gate's wait ends on the cancellation). Give it that moment, so it reports busy
+            // rather than a timeout of work that never started. The bound only matters for work
+            // that ignores the token.
             if (task is not null
-                && await Task.WhenAny(task, Task.Delay(200, CancellationToken.None)).ConfigureAwait(false) == task
+                && await Task.WhenAny(task, Task.Delay(BusyReportGrace, CancellationToken.None)).ConfigureAwait(false) == task
                 && task.Exception?.InnerException is RunAccess.ServerBusyException busy)
                 throw busy;
             throw new RunTimeoutException(timeout);

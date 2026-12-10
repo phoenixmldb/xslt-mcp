@@ -4,83 +4,141 @@ using Xunit;
 
 namespace XsltMcpServer.Tests;
 
+/// <summary>Tests that take compile slots run alone, so no other test competes for them.</summary>
+[CollectionDefinition(nameof(CompileSlotCollection), DisableParallelization = true)]
+public sealed class CompileSlotCollection;
+
 /// <summary>
-/// The engine does not stop static evaluation (use-when, static parameters) when a compile is
-/// cancelled. The server bounds how many such compiles run at once.
+/// The compile gate. The queue and busy logic is driven by compiles the test controls (a
+/// TaskCompletionSource), so it does not depend on CPU speed or core count. One test runs a
+/// real runaway use-when to prove the engine path, and asserts only what is deterministic.
 /// </summary>
+[Collection(nameof(CompileSlotCollection))]
 public class CompileGateTests
 {
-    private const string RunawayUseWhen = """
-        <xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
-          <xsl:template match="/" use-when="sum(for $i in 1 to 300000000 return $i mod 2) ge 0"><out/></xsl:template>
-        </xsl:stylesheet>
-        """;
+    private static readonly TimeSpan Long = TimeSpan.FromSeconds(60);
+
+    /// <summary>One gated compile, as the tools run it, reported as a tool result code.</summary>
+    private static async Task<string> RunAsync(RunAccess access, Func<Task<bool>> compile, TimeSpan timeout)
+    {
+        try
+        {
+            await RunSupport.WithTimeoutAsync(ct => access.CompileAsync(compile, ct), timeout, CancellationToken.None);
+            return "ok";
+        }
+        catch (Exception ex) when (RunSupport.MapFailure(ex, null) is { } failure)
+        {
+            return failure.Errors![0].Code;
+        }
+    }
 
     private static async Task WaitUntil(Func<bool> condition)
     {
-        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
         while (!condition())
         {
-            Assert.True(sw.Elapsed < TimeSpan.FromSeconds(10), "condition not reached");
+            Assert.True(DateTime.UtcNow < deadline, "condition not reached in 30 s");
             await Task.Delay(20);
         }
     }
 
-    private static string Code(string json) =>
-        JsonDocument.Parse(json).RootElement.GetProperty("errors")[0].GetProperty("code").GetString()!;
+    private static Task<bool> Done() => Task.FromResult(true);
 
     [Fact]
-    public async Task RunawayStaticEvaluation_TimesOut_AndHoldsItsSlot_LaterCallsAreBusy()
+    public async Task NoFreeSlot_IsBusy_NotATimeout()
     {
-        // One slot: the first compile takes it and times out; the second waits and times out
-        // without starting, so it cannot add a second busy thread.
-        var access = new RunAccess([], allowNetwork: false, TimeSpan.FromSeconds(2), compileSlots: 1);
+        var access = new RunAccess([], allowNetwork: false, Long, compileSlots: 1);
+        var hold = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var holder = RunAsync(access, () => hold.Task, Long);
+        await WaitUntil(() => access.CompilesStarted == 1);
 
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        var first = JsonDocument.Parse(await ExecutionTools.Validate(RunawayUseWhen, access: access)).RootElement;
-        var second = JsonDocument.Parse(await ExecutionTools.Validate(RunawayUseWhen + "<!-- 2 -->", access: access)).RootElement;
-        sw.Stop();
+        Assert.Equal("XMCP0008", await RunAsync(access, Done, TimeSpan.FromSeconds(1)));
 
-        Assert.Equal("XMCP0004", first.GetProperty("errors")[0].GetProperty("code").GetString());
-        // The second call never started: it is told the server is busy, not that it timed out.
-        Assert.Equal("XMCP0008", second.GetProperty("errors")[0].GetProperty("code").GetString());
-        Assert.Contains("server busy", second.GetProperty("errors")[0].GetProperty("message").GetString(), StringComparison.Ordinal);
+        hold.SetResult(true);
+        Assert.Equal("ok", await holder);
+        Assert.Equal("ok", await RunAsync(access, Done, Long));
+    }
+
+    [Fact]
+    public async Task TimedOutCompile_KeepsItsSlot_UntilItReallyEnds()
+    {
+        var access = new RunAccess([], allowNetwork: false, Long, compileSlots: 1);
+        var hold = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        // The compile ignores the timeout, as the engine's static evaluation does.
+        Assert.Equal("XMCP0004", await RunAsync(access, () => hold.Task, TimeSpan.FromSeconds(1)));
+        Assert.Equal("XMCP0008", await RunAsync(access, Done, TimeSpan.FromSeconds(1)));
         Assert.Equal(1, access.CompilesStarted);
-        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(15), $"took {sw.Elapsed}");
+
+        hold.SetResult(true);
+        Assert.Equal("ok", await RunAsync(access, Done, Long));
     }
 
     [Fact]
     public async Task WaitingQueue_IsBounded_AndTheExtraCallIsRefusedAtOnce()
     {
-        var access = new RunAccess([], allowNetwork: false, TimeSpan.FromSeconds(4), compileSlots: 1);
-        var runaway = ExecutionTools.Validate(RunawayUseWhen + "<!-- q0 -->", access: access);
+        var access = new RunAccess([], allowNetwork: false, Long, compileSlots: 1);
+        var hold = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var holder = RunAsync(access, () => hold.Task, Long);
         await WaitUntil(() => access.CompilesStarted == 1);
 
-        // One slot: up to four callers may wait.
-        var waiting = Enumerable.Range(1, 4)
-            .Select(i => ExecutionTools.Validate(RunawayUseWhen + $"<!-- q{i} -->", access: access)).ToList();
-        await WaitUntil(() => access.CompileWaiters == 4);
+        var waiting = Enumerable.Range(0, RunAccess.MaxWaitersPerSlot).Select(_ => RunAsync(access, Done, Long)).ToList();
+        await WaitUntil(() => access.CompileWaiters == RunAccess.MaxWaitersPerSlot);
 
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        var refused = await ExecutionTools.Validate(RunawayUseWhen + "<!-- q5 -->", access: access);
-        sw.Stop();
-        Assert.Equal("XMCP0008", Code(refused));
-        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(1), $"took {sw.Elapsed}");
+        // One more than the queue holds: refused while the slot is still held, without waiting.
+        var extra = RunAsync(access, Done, Long);
+        await WaitUntil(() => extra.IsCompleted);
+        Assert.Equal("XMCP0008", await extra);
+        Assert.False(hold.Task.IsCompleted);
 
-        Assert.Equal("XMCP0004", Code(await runaway));
+        hold.SetResult(true);
+        Assert.Equal("ok", await holder);
         foreach (var w in waiting)
-            Assert.Equal("XMCP0008", Code(await w));
+            Assert.Equal("ok", await w);
+        Assert.Equal(0, access.CompileWaiters);
     }
 
     [Fact]
     public async Task Streamability_WhenBusy_ReturnsAResult()
     {
         var access = new RunAccess([], allowNetwork: false, TimeSpan.FromSeconds(2), compileSlots: 1);
-        var runaway = ExecutionTools.Validate(RunawayUseWhen + "<!-- s0 -->", access: access);
+        var hold = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var holder = RunAsync(access, () => hold.Task, Long);
         await WaitUntil(() => access.CompilesStarted == 1);
 
-        var json = await StreamabilityTools.Explain(RunawayUseWhen + "<!-- s1 -->", access);
-        Assert.Equal("XMCP0008", Code(json));
-        Assert.Equal("XMCP0004", Code(await runaway));
+        var json = await StreamabilityTools.Explain("""
+            <xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+              <xsl:template match="/"><out/></xsl:template>
+            </xsl:stylesheet>
+            """, access);
+        Assert.Equal("XMCP0008", JsonDocument.Parse(json).RootElement.GetProperty("errors")[0].GetProperty("code").GetString());
+
+        hold.SetResult(true);
+        Assert.Equal("ok", await holder);
+    }
+
+    private const string RunawayUseWhen = """
+        <xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+          <xsl:template match="/" use-when="sum(for $i in 1 to 300000000 return $i mod 2) ge 0"><out/></xsl:template>
+        </xsl:stylesheet>
+        """;
+
+    [Fact]
+    public async Task RealRunawayUseWhen_IsBounded_ByTheTimeoutAndTheGate()
+    {
+        // The engine path. How long the runaway takes, or whether the engine stops it with an
+        // error of its own, depends on the machine; what does not: both calls fail, the second
+        // as a timeout, busy, or the same engine error, and no more compiles start than calls.
+        var access = new RunAccess([], allowNetwork: false, TimeSpan.FromSeconds(5), compileSlots: 1);
+
+        var first = JsonDocument.Parse(await ExecutionTools.Validate(RunawayUseWhen, access: access)).RootElement;
+        var second = JsonDocument.Parse(await ExecutionTools.Validate(RunawayUseWhen + "<!-- 2 -->", access: access)).RootElement;
+
+        Assert.False(first.GetProperty("ok").GetBoolean());
+        Assert.False(second.GetProperty("ok").GetBoolean());
+        var firstCode = first.GetProperty("errors")[0].GetProperty("code").GetString();
+        var secondCode = second.GetProperty("errors")[0].GetProperty("code").GetString();
+        Assert.Contains(secondCode, new[] { "XMCP0004", "XMCP0008", firstCode });
+        Assert.InRange(access.CompilesStarted, 1, 2);
     }
 }
