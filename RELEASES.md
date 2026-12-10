@@ -1,5 +1,77 @@
 # xslt-mcp release notes
 
+## 3.3.1
+
+A server-only release on the 3.3.0 engines (PhoenixmlDb.Xslt 3.3.0). MCP SDK 2.4.1.
+
+### Changes you can see
+
+- **File and network reads are off by default.** `xslt_transform`, `xslt_apply`, `xslt_test`
+  and `xpath_evaluate` read no files and no URLs: `document()`, `doc()`, `xsl:source-document`,
+  `unparsed-text*()`, `collection()`, and `xsl:include`, `xsl:import`, `xsl:use-package` or
+  schema imports by location are refused, and so are serialization parameter documents
+  (`xsl:output` and `xsl:result-document` `parameter-document`). `xslt_compile`, `xslt_validate` and
+  `xslt_explain_streamability` load modules under the same rules. Start the server with
+  `--allow-root <dir>` (repeatable) to allow files below a directory, and with
+  `--allow-network` to allow http and https. Content passed in `documents` is always readable,
+  and can also hold modules for `xsl:include` and `xsl:import`. A refused read is an error
+  with the engine's own code (such as `XTSE0165`, `FODC0002`, `FOUT1170`), or `XMCP0007`; when
+  the resource policy refused it, the message names these options. `xsl:result-document` never writes a file.
+- **Time limit.** Each run, compile and validate call stops after `--timeout` seconds (default
+  30) with error `XMCP0004`, and stops when the client cancels the request. At most one compile
+  per processor runs at a time; a compile whose static part (`use-when`, static parameters)
+  runs past the timeout keeps its slot until it ends. A call that gets no slot, or finds the
+  waiting queue (four callers per slot) full, gets `XMCP0008` "server busy".
+- **Errors are results.** Every tool returns errors as results. `fn:error` keeps its QName as
+  the code (`Q{urn:x}E1`), `xsl:message terminate="yes"` gives `XTMM9000` or its `error-code`,
+  and an unexpected failure is `XMCP0009`.
+- **`xslt_apply` parameters apply to that call only.** A parameter set in one call is not
+  in effect in the next call with the same handle.
+- **Compile handles** belong to the server process, not to a session. The cache keeps 256
+  stylesheets and removes the oldest first. An unknown or expired handle is a tool error
+  (`isError`): "unknown or expired handle; call xslt_compile again".
+- **`xml_validate_schema` does not load external schemas.** `xs:include` and `xs:import`
+  locations are not fetched, and DTDs in the instance document are refused. Put everything in
+  the one schema text.
+- **`xpath_evaluate` escapes the expression fully.** `<`, `&` and quotes in an expression are
+  passed to the engine as written, so an expression with `<` or `&` works.
+- **New `warnings` field.** Run results can carry `warnings`, a list in the same shape as
+  `errors` (code, message, line, column). The run itself succeeded.
+- **Version checks in `xslt_validate`.** A stylesheet that uses a feature newer than its
+  declared XSLT version (the `version` argument, else its `version` attribute) is reported
+  invalid with error `XMCP0005`, for example `xsl:iterate is not in XSLT 1.0 (added in XSLT
+  3.0)`. Forwards-compatible stylesheets (a version other than 1.0, 2.0, 3.0 or 4.0, such as
+  `version="1.1"`) and code guarded by `xsl:fallback`, `element-available()` or
+  `function-available()` are not reported. The run tools still run such a stylesheet and put the findings in `warnings`.
+  `xpath_evaluate` with `version` checks the expression against that version and warns
+  (`XMCP0012`) that it runs as XPath 3.1. A `version` value other than 1.0, 2.0, 3.0 or 4.0 is
+  error `XMCP0006`.
+- **Versions in lookups.** Every lookup starts with the version that added the entry. With
+  `version`, a newer entry is reported as not in that version, and the list, search and example
+  tools leave newer entries out. `xslt_compare_versions` adds `sinceXslt`.
+- **Exact lookups.** Lookups match the exact name in the right category first: an instruction
+  lookup returns the instruction page even when an example has the same name. `xslt_explain_error` labels a
+  partial match "Fuzzy match".
+- **HTTP mode.** `--http` serves MCP over Streamable HTTP on `http://127.0.0.1:3002`; a
+  non-loopback address must be given with `--urls`, and the names remote clients use with
+  `--allowed-host`. One endpoint serves 2026-07-28 clients without sessions and `initialize`
+  clients with sessions. A request whose `Host` is not loopback, a host from `--urls` or an
+  `--allowed-host`, or whose `Origin` is not exactly such a host at this server's scheme and
+  port, gets 403. A wildcard address adds no names. stdio stays the default.
+- **Protocol details.** `tools/list` is sorted by name. For 2026-07-28 clients, list results and
+  `resources/read` carry a one-hour public cache lifetime. Every tool has annotations (title,
+  read-only, destructive, idempotent, open-world); the run, compile and validate tools report
+  open-world when an `--allow-*` option is on.
+- **Spec corpus.** The server uses its embedded corpus unless `--corpus <dir>` (or
+  `--spec-path`, or `XSLT_SPEC_PATH`) names a directory; Markdown files near the binary are not
+  read. Corrected versions: `fn:true`, `fn:false` and `fn:format-number` are 1.0, `fn:doc` is
+  2.0, `fn:apply` is 3.1. The `xsl:stream` page says it is the draft name for
+  `xsl:source-document`.
+- **Command line.** `--help` prints the options. An unknown option is ignored, with the line
+  `xslt-mcp: unknown option <option> ignored` on stderr, so existing client configurations keep
+  working. A bad value for a known option (for example `--timeout x`) stops the server with exit
+  code 2 and the usage text.
+
 ## 1.5.0 - 2026-08-30
 
 ### The bundled engine is current

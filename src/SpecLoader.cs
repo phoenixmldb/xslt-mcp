@@ -21,6 +21,10 @@ public sealed class SpecEntry
 public sealed class SpecIndex
 {
     private readonly Dictionary<string, SpecEntry> _byName = new(StringComparer.OrdinalIgnoreCase);
+    // Names are unique only within a category: the examples reuse the instruction names
+    // (xsl:iterate is both an instruction page and an example), so a lookup by name alone
+    // returned whichever was loaded last.
+    private readonly Dictionary<(string Category, string Name), SpecEntry> _byCategoryAndName = new(CategoryNameComparer.Instance);
     private readonly Dictionary<string, List<SpecEntry>> _byCategory = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<SpecEntry> _all = [];
 
@@ -37,38 +41,65 @@ public sealed class SpecIndex
 
         foreach (var file in dir.EnumerateFiles("*.md", SearchOption.AllDirectories))
         {
-            // Skip files inside the server directory itself
-            if (file.FullName.Contains(Path.Combine("xslt-spec-mcp", "server"), StringComparison.OrdinalIgnoreCase))
-                continue;
-
             var content = File.ReadAllText(file.FullName);
             var entry = ParseEntry(content, file.FullName);
             if (entry == null)
                 continue;
 
-            index._all.Add(entry);
-
-            if (!string.IsNullOrEmpty(entry.Name))
-                index._byName[entry.Name] = entry;
-
-            if (!string.IsNullOrEmpty(entry.Category))
-            {
-                if (!index._byCategory.TryGetValue(entry.Category, out var list))
-                {
-                    list = [];
-                    index._byCategory[entry.Category] = list;
-                }
-                list.Add(entry);
-            }
+            index.Add(entry);
         }
 
         return index;
     }
 
+    private void Add(SpecEntry entry)
+    {
+        _all.Add(entry);
+
+        // A reference page wins a plain name lookup over an example of the same name.
+        if (!string.IsNullOrEmpty(entry.Name)
+            && (!_byName.TryGetValue(entry.Name, out var existing)
+                || string.Equals(existing.Category, "example", StringComparison.OrdinalIgnoreCase)))
+            _byName[entry.Name] = entry;
+
+        if (!string.IsNullOrEmpty(entry.Category))
+        {
+            if (!string.IsNullOrEmpty(entry.Name))
+                _byCategoryAndName[(entry.Category, entry.Name)] = entry;
+            if (!_byCategory.TryGetValue(entry.Category, out var list))
+            {
+                list = [];
+                _byCategory[entry.Category] = list;
+            }
+            list.Add(entry);
+        }
+    }
+
     /// <summary>
-    /// Looks up a spec entry by its <c>name</c> frontmatter field (case-insensitive).
+    /// Looks up a spec entry by its <c>name</c> frontmatter field (case-insensitive, exact).
+    /// When several categories use the name, a reference page is preferred over an example.
     /// </summary>
     public SpecEntry? Lookup(string name) => _byName.GetValueOrDefault(name);
+
+    /// <summary>
+    /// Looks up a spec entry by category and exact name (both case-insensitive).
+    /// </summary>
+    public SpecEntry? Lookup(string category, string name) =>
+        _byCategoryAndName.GetValueOrDefault((category, name));
+
+    private sealed class CategoryNameComparer : IEqualityComparer<(string Category, string Name)>
+    {
+        public static readonly CategoryNameComparer Instance = new();
+
+        public bool Equals((string Category, string Name) x, (string Category, string Name) y) =>
+            StringComparer.OrdinalIgnoreCase.Equals(x.Category, y.Category)
+            && StringComparer.OrdinalIgnoreCase.Equals(x.Name, y.Name);
+
+        public int GetHashCode((string Category, string Name) obj) =>
+            HashCode.Combine(
+                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Category),
+                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Name));
+    }
 
     /// <summary>
     /// Returns all entries matching the given category.
@@ -124,6 +155,11 @@ public sealed class SpecIndex
     /// </summary>
     public IReadOnlyList<SpecEntry> GetAll() => _all;
 
+    private static readonly Lazy<SpecIndex> EmbeddedIndex = new(() => LoadFromAssembly(typeof(SpecIndex).Assembly));
+
+    /// <summary>The corpus embedded in this assembly, loaded once.</summary>
+    public static SpecIndex Embedded => EmbeddedIndex.Value;
+
     /// <summary>
     /// Loads spec entries from embedded assembly resources.
     /// </summary>
@@ -141,22 +177,7 @@ public sealed class SpecIndex
             var content = reader.ReadToEnd();
             var entry = ParseEntry(content, resourceName);
             if (entry != null)
-            {
-                index._all.Add(entry);
-
-                if (!string.IsNullOrEmpty(entry.Name))
-                    index._byName[entry.Name] = entry;
-
-                if (!string.IsNullOrEmpty(entry.Category))
-                {
-                    if (!index._byCategory.TryGetValue(entry.Category, out var list))
-                    {
-                        list = [];
-                        index._byCategory[entry.Category] = list;
-                    }
-                    list.Add(entry);
-                }
-            }
+                index.Add(entry);
         }
 
         return index;

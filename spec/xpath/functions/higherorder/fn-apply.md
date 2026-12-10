@@ -1,7 +1,7 @@
 ---
 name: fn:apply
 category: function
-since: "3.0"
+since: "3.1"
 spec_url: https://www.w3.org/TR/xpath-functions-31/#func-apply
 ---
 

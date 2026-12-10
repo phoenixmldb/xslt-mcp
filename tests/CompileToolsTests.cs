@@ -26,12 +26,56 @@ public class CompileToolsTests
     }
 
     [Fact]
-    public async Task Apply_UnknownHandle_ReturnsError()
+    public async Task Apply_UnknownHandle_IsAToolError()
     {
-        var json = await CompileTools.Apply("nonexistent", "<r/>");
-        using var doc = JsonDocument.Parse(json);
-        Assert.False(doc.RootElement.GetProperty("ok").GetBoolean());
-        Assert.Equal("XMCP0001", doc.RootElement.GetProperty("errors")[0].GetProperty("code").GetString());
+        var ex = await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => CompileTools.Apply("nonexistent", "<r/>"));
+        Assert.Equal("unknown or expired handle; call xslt_compile again", ex.Message);
+    }
+
+    [Fact]
+    public async Task Apply_ExpiredHandle_IsAToolError_AndCompileAgainRestoresIt()
+    {
+        var stylesheet = IdentityStylesheet + "<!-- expiry -->";
+        using var compiled = JsonDocument.Parse(await CompileTools.Compile(stylesheet));
+        var handle = compiled.RootElement.GetProperty("handle").GetString()!;
+
+        Assert.True(CompileTools.Forget(handle));
+        var ex = await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => CompileTools.Apply(handle, "<r/>"));
+        Assert.Equal(CompileTools.UnknownHandleMessage, ex.Message);
+
+        using var again = JsonDocument.Parse(await CompileTools.Compile(stylesheet));
+        Assert.Equal(handle, again.RootElement.GetProperty("handle").GetString());
+        using var applied = JsonDocument.Parse(await CompileTools.Apply(handle, "<r/>"));
+        Assert.True(applied.RootElement.GetProperty("ok").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Apply_ParametersDoNotCarryOverBetweenCalls()
+    {
+        var ss = """
+            <xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+              <xsl:param name="p" select="'default'"/>
+              <xsl:template match="/"><out><xsl:value-of select="$p"/></out></xsl:template>
+            </xsl:stylesheet>
+            """;
+        using var compiled = JsonDocument.Parse(await CompileTools.Compile(ss));
+        var handle = compiled.RootElement.GetProperty("handle").GetString()!;
+
+        using var first = JsonDocument.Parse(await CompileTools.Apply(handle, "<r/>", parameters: """{"p":"set"}"""));
+        Assert.Contains("set", first.RootElement.GetProperty("value").GetString(), StringComparison.Ordinal);
+        using var second = JsonDocument.Parse(await CompileTools.Apply(handle, "<r/>"));
+        Assert.Contains("default", second.RootElement.GetProperty("value").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Apply_WithVersion_WarnsAboutNewerFeatures()
+    {
+        using var compiled = JsonDocument.Parse(await CompileTools.Compile(IdentityStylesheet));
+        var handle = compiled.RootElement.GetProperty("handle").GetString()!;
+        using var applied = JsonDocument.Parse(await CompileTools.Apply(handle, "<r/>", version: "1.0"));
+        Assert.True(applied.RootElement.GetProperty("ok").GetBoolean());
+        Assert.True(applied.RootElement.TryGetProperty("warnings", out _) is false,
+            "copy-of select='.' is XSLT 1.0: no warning expected");
     }
 
     [Fact]

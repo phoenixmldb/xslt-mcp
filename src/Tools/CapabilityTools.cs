@@ -7,7 +7,7 @@ namespace XsltMcpServer.Tools;
 [McpServerToolType]
 public static class CapabilityTools
 {
-    [McpServerTool(Name = "server_capabilities"), Description(
+    [McpServerTool(Name = "server_capabilities", Title = "Describe this server", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false), Description(
         "Report what this MCP server can do: engine type and version, spec coverage stats, and supported feature flags. " +
         "Call this once at the start of a session to know which features (streaming, packages, schema-aware, etc.) you can rely on.")]
     public static string Get(SpecIndex index)

@@ -1,9 +1,8 @@
 using System.Collections.Concurrent;
 using System.ComponentModel;
-using System.Text.Json;
+using ModelContextProtocol;
 using ModelContextProtocol.Server;
 using PhoenixmlDb.Xslt;
-using PhoenixmlDb.Xslt.Engine;
 using XsltMcpServer.Models;
 
 namespace XsltMcpServer.Tools;
@@ -11,125 +10,128 @@ namespace XsltMcpServer.Tools;
 [McpServerToolType]
 public static class CompileTools
 {
-    private static readonly ConcurrentDictionary<string, XsltTransformer> Cache = new();
-    private static readonly ConcurrentDictionary<string, SemaphoreSlim> Locks = new();
+    /// <summary>The text of the tool error for a handle that is not in the cache.</summary>
+    public const string UnknownHandleMessage = "unknown or expired handle; call xslt_compile again";
 
-    [McpServerTool(Name = "xslt_compile"), Description(
-        "Compile an XSLT stylesheet and return a handle that can be reused via xslt_apply. The same stylesheet always produces the same handle (SHA256-based) — calling compile twice is idempotent. Cache is process-lifetime.")]
-    public static async Task<string> Compile(
-        [Description("XSLT stylesheet (complete XML)")] string stylesheet)
+    /// <summary>How many compiled stylesheets the cache keeps; the oldest goes first.</summary>
+    internal const int MaxEntries = 256;
+
+    private sealed class Entry(CompiledStylesheet compiled, string stylesheet, long sequence)
     {
-        var handle = Convert.ToHexString(
-            System.Security.Cryptography.SHA256.HashData(
-                System.Text.Encoding.UTF8.GetBytes(stylesheet)))[..16];
+        public CompiledStylesheet Compiled { get; } = compiled;
+        public string Stylesheet { get; } = stylesheet;
+        public long Sequence { get; } = sequence;
+    }
 
-        if (Cache.ContainsKey(handle))
-            return JsonSerializer.Serialize(new { ok = true, handle }, XsltErrorMapper.JsonOpts);
+    private static long _sequence;
 
+    // Process-wide, keyed by the stylesheet's hash: a handle belongs to no session, so a
+    // stateless (2026-07-28) client, a legacy session, and a client that reconnects all reach the
+    // same entry. A handle is only a cache key; losing it costs a recompile, never a wrong result.
+    private static readonly ConcurrentDictionary<string, Entry> Cache = new(StringComparer.Ordinal);
+
+    internal static string HandleOf(string stylesheet) =>
+        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(stylesheet)))[..16];
+
+    /// <summary>Drops a handle, as eviction would. For tests.</summary>
+    internal static bool Forget(string handle) => Cache.TryRemove(handle, out _);
+
+    private static bool TryGet(string handle, out Entry entry) => Cache.TryGetValue(handle, out entry!);
+
+    private static void Store(string handle, CompiledStylesheet compiled, string stylesheet)
+    {
+        Cache.TryAdd(handle, new Entry(compiled, stylesheet, Interlocked.Increment(ref _sequence)));
+        // Oldest compiled first out, once the cache is over its size.
+        while (Cache.Count > MaxEntries)
+        {
+            var oldest = Cache.MinBy(kv => kv.Value.Sequence);
+            if (oldest.Key is null || !Cache.TryRemove(oldest.Key, out _))
+                break;
+        }
+    }
+
+    [McpServerTool(Name = "xslt_compile", Title = "Compile an XSLT stylesheet", ReadOnly = false, Destructive = false,
+        Idempotent = true, OpenWorld = false), Description(
+        "Compile an XSLT stylesheet and return a handle that can be reused via xslt_apply. The same stylesheet always produces the same handle (SHA256-based) — calling compile twice is idempotent. " +
+        "Handles are kept by the server process, not by a session. The cache keeps the 256 most recently compiled stylesheets; an older handle expires and xslt_apply then fails with \"" + UnknownHandleMessage + "\".")]
+    public static async Task<string> Compile(
+        [Description("XSLT stylesheet (complete XML)")] string stylesheet,
+        RunAccess? access = null,
+        CancellationToken cancellationToken = default)
+    {
+        var handle = HandleOf(stylesheet);
+        if (TryGet(handle, out _))
+            return System.Text.Json.JsonSerializer.Serialize(new { ok = true, handle }, XsltErrorMapper.JsonOpts);
+
+        access ??= RunAccess.Default;
+        var inputs = new InlineDocuments();
         try
         {
-            var t = new XsltTransformer();
-            await t.LoadStylesheetAsync(stylesheet, XsltErrorMapper.SyntheticBaseUri);
-            Cache[handle] = t;
-            return JsonSerializer.Serialize(new { ok = true, handle }, XsltErrorMapper.JsonOpts);
+            var compiled = await RunSupport.WithTimeoutAsync(ct => access.CompileAsync(() => CompiledStylesheet.CompileAsync(
+                stylesheet, XsltErrorMapper.SyntheticBaseUri,
+                new XsltCompileOptions { ResourcePolicy = access.BuildPolicy(inputs) }, ct), ct),
+                access.Timeout, cancellationToken);
+            Store(handle, compiled, stylesheet);
+            return System.Text.Json.JsonSerializer.Serialize(new { ok = true, handle }, XsltErrorMapper.JsonOpts);
         }
-        catch (XsltException ex)
+        catch (Exception ex) when (RunSupport.MapFailure(ex, inputs) is { } failure)
         {
-            return JsonSerializer.Serialize(TransformResult.Failure(XsltErrorMapper.ToErrors(ex)), XsltErrorMapper.JsonOpts);
-        }
-        catch (System.Xml.XmlException ex)
-        {
-            return JsonSerializer.Serialize(TransformResult.Failure(XsltErrorMapper.ToErrors(ex)), XsltErrorMapper.JsonOpts);
+            return RunSupport.Serialize(failure);
         }
     }
 
     /// <summary>
     /// Apply a previously compiled stylesheet (from xslt_compile) to a source XML document.
-    /// Returns the same TransformResult shape as xslt_transform.
-    /// Note: because the cached XsltTransformer is reused across calls, parameters set in a
-    /// prior Apply call with the same handle remain in effect unless overwritten by name in a
-    /// subsequent call (no Clear method is available on the engine). To avoid parameter leakage
-    /// across calls with different parameter sets, use xslt_transform instead.
+    /// Returns the same TransformResult shape as xslt_transform. Each call gets a new
+    /// transformer, so parameters never carry over from one call to the next.
     /// </summary>
-    [McpServerTool(Name = "xslt_apply"), Description(
-        "Apply a previously compiled stylesheet (from xslt_compile) to a source XML document. Returns the same TransformResult shape as xslt_transform. Note: parameters set in a prior call with the same handle persist unless overwritten by name — use xslt_transform if you need isolated parameter sets.")]
+    [McpServerTool(Name = "xslt_apply", Title = "Apply a compiled stylesheet", ReadOnly = true, Destructive = false,
+        Idempotent = true, OpenWorld = false), Description(
+        "Apply a previously compiled stylesheet (from xslt_compile) to a source XML document. Returns the same TransformResult shape as xslt_transform. " +
+        "Parameters apply to this call only. An unknown or expired handle is a tool error: call xslt_compile again.")]
     public static async Task<string> Apply(
         [Description("Handle returned by xslt_compile")] string handle,
         [Description("Source XML document")] string sourceXml,
         [Description("Optional JSON object mapping parameter name → value, e.g. {\"name\": \"value\", \"count\": 42}. Strings bind as xs:string, numbers as xs:double, booleans as xs:boolean.")] string? parameters = null,
-        [Description("Optional JSON object mapping URI → XML for doc()/document() resolution: {\"lookup.xml\": \"<lookup/>\"}. URIs are resolved relative to the stylesheet's base URI; pass absolute or bare names.")] string? documents = null)
+        [Description("Optional JSON object mapping URI → XML for doc()/document() resolution: {\"lookup.xml\": \"<lookup/>\"}. URIs are resolved relative to the stylesheet's base URI; pass absolute or bare names.")] string? documents = null,
+        [Description(ExecutionTools.VersionParameter)] string? version = null,
+        SpecIndex? index = null,
+        RunAccess? access = null,
+        CancellationToken cancellationToken = default)
     {
-        if (!string.IsNullOrEmpty(parameters))
-        {
-            try { JsonDocument.Parse(parameters).Dispose(); }
-            catch (JsonException ex)
-            {
-                var err = new TransformError("XMCP0002",
-                    $"Invalid parameters JSON: {ex.Message}", null, null, null, null);
-                return JsonSerializer.Serialize(TransformResult.Failure(new[] { err }), XsltErrorMapper.JsonOpts);
-            }
-        }
+        if (!RunSupport.TryReadVersion(version, out var requested, out var versionError))
+            return versionError!;
+        if (ExecutionTools.ValidateJsonArguments(parameters, documents) is { } jsonError)
+            return jsonError;
 
-        if (!string.IsNullOrEmpty(documents))
-        {
-            try { JsonDocument.Parse(documents).Dispose(); }
-            catch (JsonException ex)
-            {
-                var err = new TransformError("XMCP0003",
-                    $"Invalid documents JSON: {ex.Message}", null, null, null, null);
-                return JsonSerializer.Serialize(TransformResult.Failure(new[] { err }), XsltErrorMapper.JsonOpts);
-            }
-        }
+        if (!TryGet(handle, out var entry))
+            throw new McpException(UnknownHandleMessage);
 
-        if (!Cache.TryGetValue(handle, out var t))
-        {
-            var err = new TransformError("XMCP0001",
-                $"Unknown stylesheet handle '{handle}'. Call xslt_compile first.",
-                null, null, null, null);
-            return JsonSerializer.Serialize(TransformResult.Failure(new[] { err }), XsltErrorMapper.JsonOpts);
-        }
+        access ??= RunAccess.Default;
+        var warnings = ExecutionTools.Warnings(VersionLint.CheckStylesheet(entry.Stylesheet, requested, index ?? SpecIndex.Embedded));
 
-        var lockObj = Locks.GetOrAdd(handle, _ => new SemaphoreSlim(1, 1));
-        await lockObj.WaitAsync();
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        InlineDocuments? inputs = null;
         try
         {
-            XsltErrorMapper.ApplyParameters(t, parameters);
-
-            var sw = System.Diagnostics.Stopwatch.StartNew();
-            try
+            var output = await RunSupport.WithTimeoutAsync(ct =>
             {
-                PreloadedResources? prevPreloaded = t.PreloadedResources;
-                try
-                {
-                    if (!string.IsNullOrEmpty(documents))
-                        t.PreloadedResources = XsltErrorMapper.BuildPreloadedResources(documents);
-                    var output = await t.TransformAsync(sourceXml);
-                    sw.Stop();
-                    return JsonSerializer.Serialize(
-                        TransformResult.Success(output, outputMethod: null, sw.ElapsedMilliseconds), XsltErrorMapper.JsonOpts);
-                }
-                finally
-                {
-                    t.PreloadedResources = prevPreloaded;
-                }
-            }
-            catch (ArgumentException ex) when (ex.Message.StartsWith("XMCP0003"))
-            {
-                var err = new TransformError("XMCP0003", ex.Message, null, null, null, null);
-                return JsonSerializer.Serialize(TransformResult.Failure(new[] { err }), XsltErrorMapper.JsonOpts);
-            }
-            catch (XsltException ex)
-            {
-                return JsonSerializer.Serialize(TransformResult.Failure(XsltErrorMapper.ToErrors(ex)), XsltErrorMapper.JsonOpts);
-            }
-            catch (System.Xml.XmlException ex)
-            {
-                return JsonSerializer.Serialize(TransformResult.Failure(XsltErrorMapper.ToErrors(ex)), XsltErrorMapper.JsonOpts);
-            }
+                var (preloaded, inline) = XsltErrorMapper.BuildInputs(documents);
+                inputs = inline;
+                var t = entry.Compiled.CreateTransformer();
+                t.PreloadedResources = preloaded;
+                t.ResourcePolicy = access.BuildPolicy(inline);
+                t.MessageListener = inline.OnMessage;
+                XsltErrorMapper.ApplyParameters(t, parameters);
+                return t.TransformAsync(sourceXml, ct);
+            }, access.Timeout, cancellationToken);
+            sw.Stop();
+            return RunSupport.Serialize(
+                TransformResult.Success(output, outputMethod: null, sw.ElapsedMilliseconds) with { Warnings = warnings });
         }
-        finally
+        catch (Exception ex) when (RunSupport.MapFailure(ex, inputs) is { } failure)
         {
-            lockObj.Release();
+            return RunSupport.Serialize(failure with { Warnings = warnings });
         }
     }
 }

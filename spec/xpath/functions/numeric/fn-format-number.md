@@ -1,7 +1,7 @@
 ---
 name: fn:format-number
 category: function
-since: "2.0"
+since: "1.0"
 spec_url: https://www.w3.org/TR/xpath-functions-31/#func-format-number
 ---
 

@@ -1,7 +1,7 @@
 ---
 name: fn:doc
 category: function
-since: "1.0"
+since: "2.0"
 spec_url: https://www.w3.org/TR/xpath-functions-31/#func-doc
 ---
 

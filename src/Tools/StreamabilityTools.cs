@@ -13,7 +13,7 @@ public static class StreamabilityTools
 {
     private static readonly XNamespace XsltNs = "http://www.w3.org/1999/XSL/Transform";
 
-    [McpServerTool(Name = "xslt_explain_streamability"), Description(
+    [McpServerTool(Name = "xslt_explain_streamability", Title = "Explain streamability", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false), Description(
         "Analyze a stylesheet and report which xsl:mode and xsl:template are streamable. " +
         "Returns { ok, modes: [{ name, streamable, reason?, templates: [...] }] }. " +
         "NOTE: Detection is based on the engine's conservative XTSE3430 checks, not a full " +
@@ -23,8 +23,11 @@ public static class StreamabilityTools
         "the actual transform. " +
         "Mode name '#default' means the unnamed default mode.")]
     public static async Task<string> Explain(
-        [Description("XSLT stylesheet (complete XML)")] string stylesheet)
+        [Description("XSLT stylesheet (complete XML)")] string stylesheet,
+        RunAccess? access = null,
+        CancellationToken cancellationToken = default)
     {
+        access ??= RunAccess.Default;
         // Phase 1: First try to load the whole stylesheet. If it fails with a non-streamability
         // error (e.g. parse error, invalid XSLT), return that error immediately.
         // If it succeeds, we know all templates are streamability-compliant.
@@ -51,8 +54,10 @@ public static class StreamabilityTools
         // XTSE3430 errors are surfaced per-template via per-template probing below.
         try
         {
-            var t = new XsltTransformer();
-            await t.LoadStylesheetAsync(stylesheet);
+            var t = new XsltTransformer { ResourcePolicy = access.BuildPolicy(new InlineDocuments()) };
+            await RunSupport.WithTimeoutAsync(
+                ct => access.CompileAsync(async () => { await t.LoadStylesheetAsync(stylesheet); return true; }, ct),
+                access.Timeout, cancellationToken);
         }
         catch (XsltException ex) when (ex.Message.Contains("XTSE3430"))
         {
@@ -70,6 +75,11 @@ public static class StreamabilityTools
             return JsonSerializer.Serialize(
                 TransformResult.Failure(XsltErrorMapper.ToErrors(ex)),
                 XsltErrorMapper.JsonOpts);
+        }
+        catch (Exception ex) when (RunSupport.MapFailure(ex, null) is { } failure)
+        {
+            // Timeout, busy, fn:error in a use-when, anything else: a result, never a throw.
+            return JsonSerializer.Serialize(failure, XsltErrorMapper.JsonOpts);
         }
 
         // Phase 3: Build per-mode results
@@ -107,7 +117,7 @@ public static class StreamabilityTools
             foreach (var tmplEl in templates)
             {
                 var matchAttr = tmplEl.Attribute("match")?.Value ?? "(named template)";
-                var reason = await ProbeTemplateAsync(xdoc, modeName, tmplEl);
+                var reason = await ProbeTemplateAsync(xdoc, modeName, tmplEl, access, cancellationToken);
                 if (reason == null)
                 {
                     templateResults.Add(new { match = matchAttr, streamable = true });
@@ -227,7 +237,9 @@ public static class StreamabilityTools
     private static async Task<string?> ProbeTemplateAsync(
         XDocument originalDoc,
         string modeName,
-        XElement templateEl)
+        XElement templateEl,
+        RunAccess access,
+        CancellationToken cancellationToken)
     {
         // Build a minimal probe stylesheet using XDocument, preserving all namespace
         // declarations from the original root so element/attribute names in the template
@@ -265,13 +277,19 @@ public static class StreamabilityTools
 
         try
         {
-            var t = new XsltTransformer();
-            await t.LoadStylesheetAsync(probeXml);
+            var t = new XsltTransformer { ResourcePolicy = access.BuildPolicy(new InlineDocuments()) };
+            await RunSupport.WithTimeoutAsync(
+                ct => access.CompileAsync(async () => { await t.LoadStylesheetAsync(probeXml); return true; }, ct),
+                access.Timeout, cancellationToken);
             return null; // streamable
         }
         catch (XsltException ex) when (ex.Message.Contains("XTSE3430"))
         {
             return FormatStreamabilityReason(ex.Message);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch
         {
