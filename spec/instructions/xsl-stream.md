@@ -2,12 +2,16 @@
 name: xsl:stream
 category: instruction
 since: "3.0"
-spec_url: https://www.w3.org/TR/xslt-30/#stream
+spec_url: https://www.w3.org/TR/xslt-30/#source-document
 ---
 
 # xsl:stream
 
 Processes a document in streaming mode without building the full document tree in memory.
+
+> `xsl:stream` is not in the XSLT 3.0 Recommendation. It is the name used in XSLT 3.0 working
+> drafts; the Recommendation has `xsl:source-document` with `streamable="yes"` in its place.
+> Use `xsl:source-document` in new stylesheets.
 
 ## Attributes
 
@@ -31,7 +35,7 @@ The sequence constructor body must conform to streaming rules. The key constrain
 - Functions like `copy-of()` can snapshot individual nodes for later use.
 - `xsl:fork` enables multiple independent consumers of the stream.
 
-`xsl:stream` is essentially shorthand for `xsl:source-document` with `streamable="yes"`. In newer XSLT 3.0 specifications, `xsl:source-document` is the preferred instruction as it offers more attributes (like `use-accumulators`). However, `xsl:stream` remains widely used.
+`xsl:stream` is essentially shorthand for `xsl:source-document` with `streamable="yes"`. `xsl:source-document` also offers more attributes (like `use-accumulators`).
 
 The streaming model works best with flat or repetitive structures (like log files, data exports) where records can be processed independently. Deeply nested or cross-referencing structures may require `xsl:fork` or accumulators for streaming.
 
