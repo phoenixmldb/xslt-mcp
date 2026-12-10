@@ -129,7 +129,7 @@ public static class McpServerSetup
             .WithHttpTransport(o => o.SessionMode = HttpServerSessionMode.StatefulForInitializeClients);
 
         var app = builder.Build();
-        var guard = new HttpRequestGuard(options.Urls);
+        var guard = new HttpRequestGuard(options.Urls, options.AllowedHosts);
         app.Use(async (context, next) =>
         {
             if (await guard.CheckAsync(context).ConfigureAwait(false))
@@ -146,61 +146,73 @@ public static class McpServerSetup
 /// it, so it is done here.
 /// </summary>
 /// <remarks>
-/// <para>Host: a request must name a loopback host (localhost, 127.0.0.1, [::1]) or a host from
-/// <c>--urls</c>. When <c>--urls</c> binds a wildcard (*, +, 0.0.0.0, [::]), any Host is accepted,
-/// because the names the server is reached by are not known.</para>
-/// <para>Origin: a request without Origin (a non-browser client) is accepted. With one, its host
-/// must be a loopback host, a host from <c>--urls</c>, or the request's own Host; otherwise the
-/// answer is 403. "null" is refused.</para>
+/// <para>Allowed hosts: the loopback names (localhost, 127.0.0.1, [::1]), the host names given
+/// explicitly in <c>--urls</c>, and each <c>--allowed-host</c>. A wildcard bind (*, +, 0.0.0.0,
+/// [::]) adds no name: a server on all interfaces answers only to the names it was given.</para>
+/// <para>Host: the request's Host name must be an allowed host.</para>
+/// <para>Origin: a request without Origin (a non-browser client) is accepted. With one, the
+/// Origin must be exactly the request's scheme, an allowed host, and this server's own port. A
+/// page served from another port of the same machine is refused, and so is "null".</para>
 /// </remarks>
 public sealed class HttpRequestGuard
 {
-    private static readonly string[] LoopbackHosts = ["localhost", "127.0.0.1", "[::1]", "::1"];
+    private static readonly string[] LoopbackHosts = ["localhost", "127.0.0.1", "[::1]"];
+    private static readonly string[] WildcardHosts = ["*", "+", "0.0.0.0", "[::]"];
     private readonly HashSet<string> _hosts = new(LoopbackHosts, StringComparer.OrdinalIgnoreCase);
-    private readonly bool _anyHost;
 
-    public HttpRequestGuard(IEnumerable<string> urls)
+    public HttpRequestGuard(IEnumerable<string> urls, IEnumerable<string>? allowedHosts = null)
     {
         ArgumentNullException.ThrowIfNull(urls);
         foreach (var url in urls)
         {
-            var hostPart = url;
-            var schemeEnd = hostPart.IndexOf("://", StringComparison.Ordinal);
-            if (schemeEnd >= 0) hostPart = hostPart[(schemeEnd + 3)..];
-            var slash = hostPart.IndexOf('/', StringComparison.Ordinal);
-            if (slash >= 0) hostPart = hostPart[..slash];
-            var host = hostPart.StartsWith('[') ? hostPart[..(hostPart.IndexOf(']', StringComparison.Ordinal) + 1)]
-                : hostPart.Contains(':', StringComparison.Ordinal) ? hostPart[..hostPart.LastIndexOf(':')] : hostPart;
-            if (host is "*" or "+" or "0.0.0.0" or "[::]")
-                _anyHost = true;
-            else if (host.Length > 0)
-                _hosts.Add(host);
+            var host = HostOf(url);
+            if (host.Length > 0 && !WildcardHosts.Contains(host, StringComparer.Ordinal))
+                _hosts.Add(Normalize(host));
+        }
+        foreach (var host in allowedHosts ?? [])
+        {
+            if (!string.IsNullOrWhiteSpace(host))
+                _hosts.Add(Normalize(host.Trim()));
         }
     }
+
+    /// <summary>The host part of a listen address (brackets kept for IPv6).</summary>
+    internal static string HostOf(string url)
+    {
+        var hostPart = url;
+        var schemeEnd = hostPart.IndexOf("://", StringComparison.Ordinal);
+        if (schemeEnd >= 0) hostPart = hostPart[(schemeEnd + 3)..];
+        var slash = hostPart.IndexOf('/', StringComparison.Ordinal);
+        if (slash >= 0) hostPart = hostPart[..slash];
+        return hostPart.StartsWith('[') ? hostPart[..(hostPart.IndexOf(']', StringComparison.Ordinal) + 1)]
+            : hostPart.Contains(':', StringComparison.Ordinal) ? hostPart[..hostPart.LastIndexOf(':')] : hostPart;
+    }
+
+    /// <summary>True when a listen address is not a loopback address.</summary>
+    public static bool IsNonLoopback(string url) =>
+        !LoopbackHosts.Contains(Normalize(HostOf(url)), StringComparer.OrdinalIgnoreCase);
+
+    // An IPv6 literal compares in brackets: Kestrel's Host and Uri.Host differ on them.
+    private static string Normalize(string host) =>
+        host.Contains(':', StringComparison.Ordinal) && !host.StartsWith('[') ? $"[{host}]" : host;
 
     /// <summary>True if the request may proceed; otherwise writes 403 and returns false.</summary>
     public async Task<bool> CheckAsync(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        var requestHost = context.Request.Host.Host;
-        if (!_anyHost && !IsAllowedHost(requestHost))
+        if (!_hosts.Contains(Normalize(context.Request.Host.Host)))
             return await RefuseAsync(context, "Host not allowed").ConfigureAwait(false);
 
         var origin = context.Request.Headers.Origin.ToString();
         if (origin.Length == 0)
             return true;
-        if (!Uri.TryCreate(origin, UriKind.Absolute, out var originUri)
-            || (originUri.Scheme != Uri.UriSchemeHttp && originUri.Scheme != Uri.UriSchemeHttps))
+        if (!Uri.TryCreate(origin, UriKind.Absolute, out var o)
+            || !string.Equals(o.Scheme, context.Request.Scheme, StringComparison.OrdinalIgnoreCase)
+            || o.Port != context.Connection.LocalPort
+            || !_hosts.Contains(Normalize(o.Host)))
             return await RefuseAsync(context, "Origin not allowed").ConfigureAwait(false);
-        var originHost = originUri.HostNameType == UriHostNameType.IPv6 ? $"[{originUri.IdnHost.Trim('[', ']')}]" : originUri.IdnHost;
-        if (IsAllowedHost(originHost) || string.Equals(originHost, requestHost, StringComparison.OrdinalIgnoreCase)
-            || string.Equals(originHost.Trim('[', ']'), requestHost.Trim('[', ']'), StringComparison.OrdinalIgnoreCase))
-            return true;
-        return await RefuseAsync(context, "Origin not allowed").ConfigureAwait(false);
+        return true;
     }
-
-    private bool IsAllowedHost(string host) =>
-        _hosts.Contains(host) || _hosts.Contains(host.Trim('[', ']')) || _hosts.Contains($"[{host.Trim('[', ']')}]");
 
     private static async Task<bool> RefuseAsync(HttpContext context, string reason)
     {

@@ -78,6 +78,10 @@ await Console.Error.WriteLineAsync(
 
 if (options.Http)
 {
+    foreach (var url in options.Urls.Where(HttpRequestGuard.IsNonLoopback))
+        await Console.Error.WriteLineAsync(
+            $"xslt-mcp: warning: listening on non-loopback address {url}. Requests must name localhost, " +
+            "a host from --urls or an --allowed-host; anyone who can reach this address can run stylesheets.");
     var app = McpServerSetup.BuildHttpApp(options, index);
     await Console.Error.WriteLineAsync(
         $"[xslt-mcp] Streamable HTTP on {string.Join(", ", options.Urls)}").ConfigureAwait(false);

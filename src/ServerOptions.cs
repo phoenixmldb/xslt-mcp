@@ -25,6 +25,9 @@ public sealed class ServerOptions
 
     public List<string> AllowedRoots { get; } = [];
 
+    /// <summary>Host names, besides loopback and the hosts in --urls, that HTTP requests may use.</summary>
+    public List<string> AllowedHosts { get; } = [];
+
     public bool AllowNetwork { get; private set; }
 
     public TimeSpan Timeout { get; private set; } = RunAccess.DefaultTimeout;
@@ -46,6 +49,8 @@ public sealed class ServerOptions
           --http                  Serve MCP over Streamable HTTP instead of stdio.
           --urls <url[;url]>      HTTP listen addresses (default http://127.0.0.1:3002).
                                   Loopback is the default; a non-loopback address must be given here.
+          --allowed-host <name>   A host name HTTP requests may use, besides loopback and the
+                                  hosts in --urls (repeatable). Needed for remote use.
           --allow-root <dir>      Let run tools read files below <dir> (repeatable). Default: no file reads.
           --allow-network         Let run tools read over http and https. Default: no network reads.
           --timeout <seconds>     Per-run time limit for run, compile and validate tools (default 30).
@@ -92,6 +97,12 @@ public sealed class ServerOptions
                     }
                     o.Urls = urls;
                     o.UrlsGiven = true;
+                    break;
+                case "--allowed-host":
+                    var h = Value(ref i, a).Trim();
+                    if (h.Length == 0 || h.Contains('/', StringComparison.Ordinal) || h.Contains("://", StringComparison.Ordinal))
+                        throw new ArgumentException($"--allowed-host: '{h}' is not a host name.");
+                    o.AllowedHosts.Add(h);
                     break;
                 case "--allow-root":
                     var dir = Value(ref i, a);

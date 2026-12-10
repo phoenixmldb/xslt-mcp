@@ -142,7 +142,7 @@ public sealed class HttpProtocolTests : IAsyncLifetime
     [Fact]
     public async Task LoopbackOrigin_IsAccepted()
     {
-        using var response = await PostAsync(DiscoverRequest, "2026-07-28", "server/discover", origin: "http://localhost:3000");
+        using var response = await PostAsync(DiscoverRequest, "2026-07-28", "server/discover", origin: $"http://localhost:{_endpoint.Port}");
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
     }
 
