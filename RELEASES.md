@@ -1,5 +1,28 @@
 # xslt-mcp release notes
 
+## 3.3.1
+
+A server-only release on the 3.3.0 engines (PhoenixmlDb.Xslt 3.3.0).
+
+- **Streamable HTTP.** `--http` serves MCP over HTTP (default `http://127.0.0.1:3002`; a
+  non-loopback address needs `--urls`). 2026-07-28 clients are served statelessly and
+  `initialize` clients keep sessions, on the same endpoint. Host and Origin are validated.
+- **Run access is denied by default.** The run tools read no files and no network unless the
+  server starts with `--allow-root <dir>` or `--allow-network`; inline `documents` always work.
+  Runs stop after `--timeout` seconds (default 30) and on client cancellation.
+- **Version check.** `xslt_validate` rejects a feature newer than the declared XSLT version
+  (`XMCP0005`, naming the feature and the version that added it); run tools return the findings
+  as `warnings`. Lookup, list and search tools take a `version` and report `since`.
+- **Compile handles** belong to the process (256 kept, oldest removed first), and an unknown or
+  expired handle is a tool error. `xslt_apply` no longer carries parameters between calls.
+- **Protocol.** Caching hints (one hour, public) on list and read results for 2026-07-28
+  clients; `tools/list` sorted by name; annotations on every tool. MCP SDK 2.4.1.
+- **Corpus.** The embedded corpus is used unless `--corpus` names a directory. `since`
+  corrections: `fn:true`, `fn:false`, `fn:format-number` are 1.0; `fn:doc` is 2.0; `fn:apply`
+  is 3.1. `xsl:stream` is marked as a working-draft name for `xsl:source-document`.
+- **Lookups** match the exact name in the right category first; an example page no longer
+  hides the instruction page of the same name. `xslt_explain_error` marks a fuzzy match.
+
 ## 1.5.0 - 2026-08-30
 
 ### The bundled engine is current
