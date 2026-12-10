@@ -1,0 +1,24 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.phoenixmldb/xslt-mcp",
+  "title": "XSLT MCP",
+  "description": "XSLT 4.0 spec lookup, stylesheet validation, and XSLT/XPath execution on the PhoenixmlDb engine",
+  "repository": {
+    "url": "https://github.com/phoenixmldb/xslt-mcp",
+    "source": "github"
+  },
+  "websiteUrl": "https://phoenixml.dev",
+  "version": "3.3.2",
+  "packages": [
+    {
+      "registryType": "nuget",
+      "registryBaseUrl": "https://api.nuget.org/v3/index.json",
+      "identifier": "xslt-mcp",
+      "version": "3.3.2",
+      "runtimeHint": "dnx",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}

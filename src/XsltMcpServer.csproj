@@ -5,9 +5,12 @@
     <AssemblyName>xslt-mcp-server</AssemblyName>
     <RootNamespace>XsltMcpServer</RootNamespace>
     <Description>MCP server providing XSLT spec reference lookup and XSLT/XPath execution</Description>
-    <Version>3.3.1</Version>
-    <PackageReleaseNotes>3.3.1: Streamable HTTP transport (--http) beside stdio, serving 2026-07-28 clients statelessly and initialize clients with sessions on one endpoint; run tools read no files or network unless started with --allow-root or --allow-network, and stop after --timeout seconds; validate rejects features newer than the declared XSLT version and run tools warn; lookups, lists and search take a version; caching hints on list and read results; tool annotations. Engine: PhoenixmlDb.Xslt 3.3.0. See RELEASES.md.</PackageReleaseNotes>
+    <Version>3.3.2</Version>
+    <PackageReleaseNotes>3.3.2: Listed in the MCP Registry as io.github.phoenixmldb/xslt-mcp; NuGet MCP server package type. Also everything from 3.3.1, which was not released: Streamable HTTP transport (--http) beside stdio, serving 2026-07-28 clients statelessly and initialize clients with sessions on one endpoint; run tools read no files or network unless started with --allow-root or --allow-network, and stop after --timeout seconds; validate rejects features newer than the declared XSLT version and run tools warn; lookups, lists and search take a version; caching hints on list and read results; tool annotations. Engine: PhoenixmlDb.Xslt 3.3.0. See RELEASES.md.</PackageReleaseNotes>
     <PackAsTool>true</PackAsTool>
+    <!-- A .NET tool that is an MCP server. NuGet.org lists McpServer packages as MCP servers and
+         reads .mcp/server.json from them. -->
+    <PackageType>DotnetTool;McpServer</PackageType>
     <ToolCommandName>xslt-mcp</ToolCommandName>
     <PackageId>xslt-mcp</PackageId>
     <PackageTags>xslt;mcp;model-context-protocol;xml;spec;ai</PackageTags>
@@ -34,7 +37,25 @@
 
   <ItemGroup>
     <None Include="../README.md" Pack="true" PackagePath="/" />
+    <!-- The MCP Registry entry. The same file that mcp-publisher publishes from the repository
+         root, so the package and the registry cannot describe different servers. -->
+    <None Include="../server.json" Pack="true" PackagePath="/.mcp/" />
   </ItemGroup>
+
+  <!-- server.json must name the version being packed, at the top level and in every package
+       entry. A release tag sets PackageVersion; scripts/server-json.sh set writes the same
+       version into server.json before CI packs. Without that step the package would carry a
+       registry entry for another version, so pack stops here. -->
+  <Target Name="CheckMcpServerJsonVersion" BeforeTargets="GenerateNuspec">
+    <PropertyGroup>
+      <_McpServerJson>$([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)/../server.json'))</_McpServerJson>
+      <_McpServerJsonOther>$([System.Text.RegularExpressions.Regex]::Replace($(_McpServerJson), '"version"\s*:\s*"$([System.Text.RegularExpressions.Regex]::Escape($(PackageVersion)))"', ''))</_McpServerJsonOther>
+    </PropertyGroup>
+    <Error Condition="!$(_McpServerJson.Contains('&quot;version&quot;'))"
+           Text="server.json has no version field." />
+    <Error Condition="$(_McpServerJsonOther.Contains('&quot;version&quot;'))"
+           Text="server.json names a version other than the package version $(PackageVersion). Run scripts/server-json.sh set $(PackageVersion) first." />
+  </Target>
 
   <ItemGroup>
     <EmbeddedResource Include="../spec/concepts/**/*.md" />
