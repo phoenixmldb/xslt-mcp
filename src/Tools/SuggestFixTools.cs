@@ -7,7 +7,7 @@ namespace XsltMcpServer.Tools;
 [McpServerToolType]
 public static class SuggestFixTools
 {
-    [McpServerTool(Name = "xslt_suggest_fix"), Description(
+    [McpServerTool(Name = "xslt_suggest_fix", Title = "Suggest a fix for an error code", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false), Description(
         "Given an XSLT error code (and optionally the source snippet near the error), " +
         "return a spec-grounded suggestion for fixing it plus a link to the relevant spec section. " +
         "Backed by curated rules for the most common XSLT 3.0/4.0 errors. " +

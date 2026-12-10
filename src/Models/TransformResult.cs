@@ -7,6 +7,12 @@ public sealed record TransformResult(
     long? ElapsedMs,
     IReadOnlyList<TransformError>? Errors)
 {
+    /// <summary>
+    /// Findings that did not stop the run, such as a feature newer than the stylesheet's
+    /// declared XSLT version. Null when there are none.
+    /// </summary>
+    public IReadOnlyList<TransformError>? Warnings { get; init; }
+
     public static TransformResult Success(string? value, string? outputMethod, long? elapsedMs) =>
         new(true, value, outputMethod, elapsedMs, null);
 

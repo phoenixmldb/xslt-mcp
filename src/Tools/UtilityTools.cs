@@ -9,7 +9,7 @@ namespace XsltMcpServer.Tools;
 [McpServerToolType]
 public static class UtilityTools
 {
-    [McpServerTool(Name = "xml_validate_schema"), Description(
+    [McpServerTool(Name = "xml_validate_schema", Title = "Validate XML against an XSD", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false), Description(
         "Validate XML against an XSD schema. Returns validation errors or success.")]
     public static string ValidateSchema(
         [Description("XML document to validate")] string xml,
@@ -17,7 +17,8 @@ public static class UtilityTools
     {
         try
         {
-            var schemas = new XmlSchemaSet();
+            // No resolver: an xs:include/xs:import schemaLocation is not fetched (closed world).
+            var schemas = new XmlSchemaSet { XmlResolver = null };
             using var schemaReader = new StringReader(xsd);
             schemas.Add(XmlSchema.Read(schemaReader, null)!);
             schemas.Compile();
@@ -25,6 +26,8 @@ public static class UtilityTools
             var errors = new List<string>();
             var settings = new XmlReaderSettings
             {
+                XmlResolver = null,
+                DtdProcessing = DtdProcessing.Prohibit,
                 Schemas = schemas,
                 ValidationType = ValidationType.Schema,
             };
@@ -47,7 +50,7 @@ public static class UtilityTools
         }
     }
 
-    [McpServerTool(Name = "xml_format"), Description(
+    [McpServerTool(Name = "xml_format", Title = "Pretty-print XML", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false), Description(
         "Pretty-print XML with indentation.")]
     public static string FormatXml(
         [Description("XML document to format")] string xml)

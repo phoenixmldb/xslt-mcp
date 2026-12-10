@@ -24,67 +24,72 @@ static string VersionOf(System.Reflection.Assembly asm)
 var serverVersion = VersionOf(System.Reflection.Assembly.GetEntryAssembly()!);
 var engineVersion = VersionOf(typeof(PhoenixmlDb.Xslt.XsltTransformer).Assembly);
 
-if (args.Contains("--version", StringComparer.Ordinal))
+ServerOptions options;
+try
+{
+    options = ServerOptions.Parse(args, Environment.GetEnvironmentVariable("XSLT_SPEC_PATH"));
+}
+catch (ArgumentException ex)
+{
+    await Console.Error.WriteLineAsync($"xslt-mcp: {ex.Message}\n\n{ServerOptions.Usage}");
+    return 2;
+}
+
+if (options.ShowHelp)
+{
+    Console.WriteLine(ServerOptions.Usage);
+    return 0;
+}
+
+if (options.ShowVersion)
 {
     Console.WriteLine($"xslt-mcp {serverVersion}");
     Console.WriteLine($"  PhoenixmlDb.Xslt {engineVersion}");
     return 0;
 }
 
-// Resolve spec data: env var > CLI arg > filesystem fallback > embedded resources
-var specPath = Environment.GetEnvironmentVariable("XSLT_SPEC_PATH");
-
-for (var i = 0; i < args.Length; i++)
-{
-    if (args[i] is "--spec-path" && i + 1 < args.Length)
-        specPath = args[++i];
-}
-
+// The embedded corpus, unless a corpus directory is named explicitly. The server used to look
+// for *.md files two directories above its own binary first, which picked up whatever Markdown
+// happened to sit there (a README, a checkout) before the corpus it ships with.
 SpecIndex index;
-if (specPath != null)
+if (options.CorpusPath != null)
 {
-    index = SpecIndex.Load(specPath);
+    index = SpecIndex.Load(options.CorpusPath);
     await Console.Error.WriteLineAsync(
-        $"[xslt-mcp] Loaded {index.GetAll().Count} spec entries from {specPath}");
+        $"[xslt-mcp] Loaded {index.GetAll().Count} spec entries from {options.CorpusPath}");
 }
 else
 {
-    // Try filesystem first (local dev), fall back to embedded resources (dotnet tool)
-    var fsPath = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", ".."));
-    if (Directory.Exists(fsPath) &&
-        Directory.EnumerateFiles(fsPath, "*.md", SearchOption.AllDirectories).Any())
-    {
-        index = SpecIndex.Load(fsPath);
-        await Console.Error.WriteLineAsync(
-            $"[xslt-mcp] Loaded {index.GetAll().Count} spec entries from {fsPath}");
-    }
-    else
-    {
-        index = SpecIndex.LoadFromAssembly(typeof(SpecIndex).Assembly);
-        await Console.Error.WriteLineAsync(
-            $"[xslt-mcp] Loaded {index.GetAll().Count} spec entries from embedded resources");
-    }
+    index = SpecIndex.Embedded;
+    await Console.Error.WriteLineAsync(
+        $"[xslt-mcp] Loaded {index.GetAll().Count} spec entries from embedded resources");
 }
 
-// Build and run MCP server
-var builder = Host.CreateApplicationBuilder(args);
-builder.Logging.AddConsole(options =>
+var access = options.ToRunAccess();
+await Console.Error.WriteLineAsync(
+    $"[xslt-mcp] {serverVersion}, bundling PhoenixmlDb.Xslt {engineVersion}; run access: " +
+    (access.IsOpenWorld
+        ? string.Join(", ", access.AllowedRoots.Select(r => $"files under {r}").Concat(access.AllowNetwork ? ["network"] : []))
+        : "inline inputs only") +
+    $"; timeout {access.Timeout.TotalSeconds:0.###} s").ConfigureAwait(false);
+
+if (options.Http)
+{
+    var app = McpServerSetup.BuildHttpApp(options, index);
+    await Console.Error.WriteLineAsync(
+        $"[xslt-mcp] Streamable HTTP on {string.Join(", ", options.Urls)}").ConfigureAwait(false);
+    await app.RunAsync().ConfigureAwait(false);
+    return 0;
+}
+
+var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { Args = [] });
+builder.Logging.AddConsole(o =>
 {
     // MCP uses stdio — log to stderr only
-    options.LogToStandardErrorThreshold = LogLevel.Trace;
+    o.LogToStandardErrorThreshold = LogLevel.Trace;
 });
 
-builder.Services.AddSingleton(index);
-
-builder.Services
-    .AddMcpServer()
-    .WithStdioServerTransport()
-    .WithToolsFromAssembly()
-    .WithPromptsFromAssembly()
-    .WithResourcesFromAssembly();
-
-await Console.Error.WriteLineAsync(
-    $"[xslt-mcp] {serverVersion}, bundling PhoenixmlDb.Xslt {engineVersion}").ConfigureAwait(false);
+builder.Services.AddXsltMcpServer(index, access).WithStdioServerTransport();
 
 var host = builder.Build();
 await host.RunAsync().ConfigureAwait(false);

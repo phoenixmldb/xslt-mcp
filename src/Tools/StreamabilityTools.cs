@@ -13,7 +13,7 @@ public static class StreamabilityTools
 {
     private static readonly XNamespace XsltNs = "http://www.w3.org/1999/XSL/Transform";
 
-    [McpServerTool(Name = "xslt_explain_streamability"), Description(
+    [McpServerTool(Name = "xslt_explain_streamability", Title = "Explain streamability", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false), Description(
         "Analyze a stylesheet and report which xsl:mode and xsl:template are streamable. " +
         "Returns { ok, modes: [{ name, streamable, reason?, templates: [...] }] }. " +
         "NOTE: Detection is based on the engine's conservative XTSE3430 checks, not a full " +
@@ -51,7 +51,7 @@ public static class StreamabilityTools
         // XTSE3430 errors are surfaced per-template via per-template probing below.
         try
         {
-            var t = new XsltTransformer();
+            var t = new XsltTransformer { ResourcePolicy = RunAccess.Default.BuildPolicy(null) };
             await t.LoadStylesheetAsync(stylesheet);
         }
         catch (XsltException ex) when (ex.Message.Contains("XTSE3430"))
@@ -265,7 +265,7 @@ public static class StreamabilityTools
 
         try
         {
-            var t = new XsltTransformer();
+            var t = new XsltTransformer { ResourcePolicy = RunAccess.Default.BuildPolicy(null) };
             await t.LoadStylesheetAsync(probeXml);
             return null; // streamable
         }

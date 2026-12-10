@@ -79,15 +79,19 @@ internal static class XsltErrorMapper
     internal static readonly Uri SyntheticBaseUri = new("http://xslt-mcp.internal/");
 
     /// <summary>
-    /// Parses <paramref name="documentsJson"/> (a JSON object mapping URI → XML string) and
-    /// registers each entry in a <see cref="PreloadedResources"/> instance, resolving bare
-    /// or relative names against <see cref="SyntheticBaseUri"/>.
+    /// Parses <paramref name="documentsJson"/> (a JSON object mapping URI → XML string) into the
+    /// run's inline documents, resolving bare or relative names against
+    /// <see cref="SyntheticBaseUri"/>. The same entries go to the engine twice: as
+    /// <see cref="PreloadedResources"/>, and as the resource policy's resolver, which the policy
+    /// consults before it judges a location (a deny-all policy would refuse the synthetic
+    /// http URI otherwise).
     /// Throws <see cref="ArgumentException"/> (XMCP0003) on malformed input.
     /// </summary>
-    internal static PreloadedResources BuildPreloadedResources(string? documentsJson)
+    internal static (PreloadedResources Preloaded, InlineDocuments Inline) BuildInputs(string? documentsJson)
     {
         var preloaded = new PreloadedResources();
-        if (string.IsNullOrWhiteSpace(documentsJson)) return preloaded;
+        var inline = new InlineDocuments();
+        if (string.IsNullOrWhiteSpace(documentsJson)) return (preloaded, inline);
 
         using var doc = JsonDocument.Parse(documentsJson);
         if (doc.RootElement.ValueKind != JsonValueKind.Object)
@@ -102,15 +106,14 @@ internal static class XsltErrorMapper
                     $"XMCP0003: documents['{prop.Name}'] must be a string of XML, got {prop.Value.ValueKind}",
                     nameof(documentsJson));
 
-            // Resolve relative/bare names against the synthetic base so the runtime's
-            // doc() resolver (which only checks PreloadedResources for http(s) URIs) hits.
             var resolved = Uri.TryCreate(prop.Name, UriKind.Absolute, out var abs)
                 ? abs
                 : new Uri(SyntheticBaseUri, prop.Name);
 
             preloaded.Add(resolved, prop.Value.GetString()!);
+            inline.Add(resolved, prop.Value.GetString()!);
         }
-        return preloaded;
+        return (preloaded, inline);
     }
 
     // Extract "XTSE0010" from messages like "XTSE0010: element xsl:doit is not allowed here"
