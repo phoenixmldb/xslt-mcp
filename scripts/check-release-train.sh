@@ -8,6 +8,11 @@
 #
 #   if this train is 1.8.0, every train-locked pin must read 1.8.0.
 #
+# A server-only patch is allowed on the same engine: tag vX.Y.Z is valid when every
+# train-locked pin is X.Y.W with W <= Z. v3.3.1 on PhoenixmlDb.Xslt 3.3.0 ships a server fix
+# without an engine release; v3.3.0 on 3.3.1, or v3.4.0 on 3.3.x, still fails. Major and minor
+# must match exactly, because the server's major.minor names the engine train it carries.
+#
 # Why this repo needs it. `xslt-mcp` ships an MCP server that EMBEDS the engine: a user who
 # installs xslt-mcp 1.8.0 is running whatever PhoenixmlDb.Xslt this pin names. Without an
 # equality check the tool and the engine drift silently, which is exactly what happened — this
@@ -37,6 +42,17 @@ locked_ids=$(awk '
   }
 ' "$props")
 
+# X.Y.W against X.Y.Z: true when major and minor are equal and W <= Z. Plain numeric parts only;
+# anything else (a prerelease suffix, a 4-part CI version) is not a match, so it fails closed.
+same_train_not_ahead() {
+  local pin="$1" tag="$2"
+  [[ "$pin" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || return 1
+  local pmaj="${BASH_REMATCH[1]}" pmin="${BASH_REMATCH[2]}" ppat="${BASH_REMATCH[3]}"
+  [[ "$tag" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || return 1
+  local tmaj="${BASH_REMATCH[1]}" tmin="${BASH_REMATCH[2]}" tpat="${BASH_REMATCH[3]}"
+  [ "$pmaj" -eq "$tmaj" ] && [ "$pmin" -eq "$tmin" ] && [ "$ppat" -le "$tpat" ]
+}
+
 fail=0 locked=0
 while read -r id ver; do
   if ! printf '%s\n' "$locked_ids" | grep -qx -- "$id"; then
@@ -46,8 +62,10 @@ while read -r id ver; do
   locked=$((locked+1))
   if [ "$ver" = "$version" ]; then
     echo "ok    $id $ver == train $version"
+  elif same_train_not_ahead "$ver" "$version"; then
+    echo "ok    $id $ver: same train as $version, patch not ahead of it"
   else
-    echo "FAIL  $id is pinned $ver but this train is $version"
+    echo "FAIL  $id is pinned $ver but this release is $version (needs $version, or the same major.minor with a patch <= it)"
     echo "      Packing now ships a server whose engine is not the one this release tested."
     fail=1
   fi

@@ -2,8 +2,14 @@
 # engine. Lucas's rule (2026-10-01): the MCP servers ship with each engine release.
 #
 # When the train's last step (the xquery4 CLI) is on nuget.org and the engine pin is behind it:
-# bump the pin, build, test, check the release train, commit to main, tag v<train>, and dispatch
-# ci.yml on that tag. ci.yml then publishes the NuGet tool and the release binaries exactly as
+# bump the pin, build, test, check the release train, commit to main, tag the release, and
+# dispatch ci.yml on that tag.
+#
+# The tag is never one that exists. It is v<train>, or, when a server-only patch already took
+# that tag (v3.3.1 on engine 3.3.0, before engine train 3.3.1), the next free patch of the same
+# train (v3.3.2). follow-engine-train.sh picks it from the local tags; the push step checks the
+# remote again and stops, naming the tag, if it was taken in between. A published tag is never
+# moved or reused: that would change what a released version means. ci.yml then publishes the NuGet tool and the release binaries exactly as
 # for a hand-made tag. Nothing is pushed unless the build and tests pass on the new engine.
 name: Follow engine train
 
@@ -31,7 +37,7 @@ jobs:
       - name: Move the pin to the latest completed train
         id: sync
         shell: bash -eo pipefail {0}   # a failed script must fail the step, not hide behind tee
-        run: ./scripts/follow-engine-train.sh PhoenixmlDb.Xslt | tee /tmp/follow.log; grep -E '^(version|changed)=' /tmp/follow.log >> "$GITHUB_OUTPUT"
+        run: ./scripts/follow-engine-train.sh PhoenixmlDb.Xslt | tee /tmp/follow.log; grep -E '^(version|tag|changed)=' /tmp/follow.log >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-dotnet@v4
         if: steps.sync.outputs.changed == 'true'
@@ -44,32 +50,38 @@ jobs:
       - name: Build, test and check the train on the new engine
         if: steps.sync.outputs.changed == 'true'
         env:
-          V: ${{ steps.sync.outputs.version }}
+          T: ${{ steps.sync.outputs.tag }}
         run: |
           dotnet build src/ -c Release
           dotnet test tests/ -c Release
-          ./scripts/check-release-train.sh "$V"
+          ./scripts/check-release-train.sh "$T"
 
       - name: Commit and tag
         if: steps.sync.outputs.changed == 'true'
         env:
           V: ${{ steps.sync.outputs.version }}
+          T: ${{ steps.sync.outputs.tag }}
         run: |
+          # Never reuse a tag: stop before anything is pushed if v$T exists on the remote now.
+          if [ -n "$(git ls-remote --tags origin "refs/tags/v$T")" ]; then
+            echo "::error::v$T already exists on origin (taken after this run read the tags). Nothing was pushed; the next run picks the next free patch."
+            exit 1
+          fi
           git config user.name  "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -am "build: PhoenixmlDb.Xslt -> $V, released with engine train $V
+          git commit -am "build: PhoenixmlDb.Xslt -> $V, released as v$T with engine train $V
 
           Automated by follow-engine-train.yml: the engine train $V finished (xquery4 $V is on
           nuget.org), and this server builds and passes its tests on it."
           git push origin HEAD:main
-          git tag -a "v$V" -m "xslt-mcp $V, engine train $V"
-          git push origin "v$V"
+          git tag -a "v$T" -m "xslt-mcp $T, engine train $V"
+          git push origin "v$T"
 
       - name: Publish (dispatch ci.yml on the tag)
         if: steps.sync.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          V: ${{ steps.sync.outputs.version }}
+          V: ${{ steps.sync.outputs.tag }}
         run: |
           gh workflow run ci.yml --ref "v$V"
           # Assert a run exists rather than trusting the dispatch call (the docs repo's sync
