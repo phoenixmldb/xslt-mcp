@@ -9,15 +9,18 @@ A server-only release on the 3.3.0 engines (PhoenixmlDb.Xslt 3.3.0). MCP SDK 2.4
 - **File and network reads are off by default.** `xslt_transform`, `xslt_apply`, `xslt_test`
   and `xpath_evaluate` read no files and no URLs: `document()`, `doc()`, `xsl:source-document`,
   `unparsed-text*()`, `collection()`, and `xsl:include`, `xsl:import`, `xsl:use-package` or
-  schema imports by location are refused. `xslt_compile`, `xslt_validate` and
+  schema imports by location are refused, and so are serialization parameter documents
+  (`xsl:output` and `xsl:result-document` `parameter-document`). `xslt_compile`, `xslt_validate` and
   `xslt_explain_streamability` load modules under the same rules. Start the server with
   `--allow-root <dir>` (repeatable) to allow files below a directory, and with
   `--allow-network` to allow http and https. Content passed in `documents` is always readable,
   and can also hold modules for `xsl:include` and `xsl:import`. A refused read is an error
-  that names the location and these options (`XMCP0007`, or the engine's own code such as
-  `FODC0002`). `xsl:result-document` never writes a file.
+  with the engine's own code (such as `XTSE0165`, `FODC0002`, `FOUT1170`), or `XMCP0007`; when
+  the resource policy refused it, the message names these options. `xsl:result-document` never writes a file.
 - **Time limit.** Each run, compile and validate call stops after `--timeout` seconds (default
-  30) with error `XMCP0004`, and stops when the client cancels the request.
+  30) with error `XMCP0004`, and stops when the client cancels the request. At most one compile
+  per processor runs at a time; a compile whose static part (`use-when`, static parameters)
+  runs past the timeout keeps its slot until it ends.
 - **`xslt_apply` parameters apply to that call only.** A parameter set in one call is not
   in effect in the next call with the same handle.
 - **Compile handles** belong to the server process, not to a session. The cache keeps 256
@@ -33,7 +36,9 @@ A server-only release on the 3.3.0 engines (PhoenixmlDb.Xslt 3.3.0). MCP SDK 2.4
 - **Version checks in `xslt_validate`.** A stylesheet that uses a feature newer than its
   declared XSLT version (the `version` argument, else its `version` attribute) is reported
   invalid with error `XMCP0005`, for example `xsl:iterate is not in XSLT 1.0 (added in XSLT
-  3.0)`. The run tools still run such a stylesheet and put the findings in `warnings`.
+  3.0)`. Forwards-compatible stylesheets (a version other than 1.0, 2.0, 3.0 or 4.0, such as
+  `version="1.1"`) and code guarded by `xsl:fallback`, `element-available()` or
+  `function-available()` are not reported. The run tools still run such a stylesheet and put the findings in `warnings`.
   `xpath_evaluate` with `version` checks the expression against that version and warns
   (`XMCP0012`) that it runs as XPath 3.1. A `version` value other than 1.0, 2.0, 3.0 or 4.0 is
   error `XMCP0006`.
@@ -44,9 +49,11 @@ A server-only release on the 3.3.0 engines (PhoenixmlDb.Xslt 3.3.0). MCP SDK 2.4
   lookup returns the instruction page even when an example has the same name. `xslt_explain_error` labels a
   partial match "Fuzzy match".
 - **HTTP mode.** `--http` serves MCP over Streamable HTTP on `http://127.0.0.1:3002`; a
-  non-loopback address must be given with `--urls`. One endpoint serves 2026-07-28 clients
-  without sessions and `initialize` clients with sessions. Requests with a foreign `Host` or
-  `Origin` get 403. stdio stays the default.
+  non-loopback address must be given with `--urls`, and the names remote clients use with
+  `--allowed-host`. One endpoint serves 2026-07-28 clients without sessions and `initialize`
+  clients with sessions. A request whose `Host` is not loopback, a host from `--urls` or an
+  `--allowed-host`, or whose `Origin` is not exactly such a host at this server's scheme and
+  port, gets 403. A wildcard address adds no names. stdio stays the default.
 - **Protocol details.** `tools/list` is sorted by name. For 2026-07-28 clients, list results and
   `resources/read` carry a one-hour public cache lifetime. Every tool has annotations (title,
   read-only, destructive, idempotent, open-world); the run, compile and validate tools report

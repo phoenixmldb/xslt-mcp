@@ -62,7 +62,9 @@ The server speaks MCP over stdio by default. `--http` serves Streamable HTTP ins
 ```bash
 xslt-mcp --http                                   # http://127.0.0.1:3002/
 xslt-mcp --http --urls http://127.0.0.1:9000      # another loopback port
-xslt-mcp --http --urls http://0.0.0.0:3002        # all interfaces: only with an explicit --urls
+xslt-mcp --http --urls http://0.0.0.0:3002 --allowed-host mcp.example.net
+                                                  # all interfaces: explicit --urls, and the
+                                                  # names clients use, with --allowed-host
 ```
 
 One endpoint serves both protocol eras. A client on the 2026-07-28 revision (`server/discover`,
@@ -70,10 +72,18 @@ per-request metadata) is served statelessly and gets no `Mcp-Session-Id`. A clie
 with `initialize` gets a session, as before. The server listens on loopback unless `--urls`
 names another address; `ASPNETCORE_URLS` and appsettings cannot widen it.
 
-The server checks `Host` and `Origin` on every request, against DNS rebinding. `Host` must be
-`localhost`, `127.0.0.1`, `[::1]` or a host named in `--urls` (any host when `--urls` binds a
-wildcard address). A request without `Origin` is accepted; with one, its host must be one of
-those names or the request's own host. Anything else gets `403 Forbidden`.
+The server checks `Host` and `Origin` on every request, against DNS rebinding. The allowed hosts
+are `localhost`, `127.0.0.1`, `[::1]`, the host names written in `--urls`, and each
+`--allowed-host`. A wildcard address in `--urls` (`0.0.0.0`, `[::]`, `*`, `+`) adds no name, so a
+server on all interfaces answers only to the names it was given.
+
+- `Host` must name an allowed host.
+- A request without `Origin` (a non-browser client) is accepted. With one, the `Origin` must be
+  exactly the request's scheme, an allowed host, and this server's port. A page served from
+  another port of the same machine is refused.
+- Anything else gets `403 Forbidden`.
+
+On a non-loopback address the server prints a warning to stderr at start.
 
 **Claude Code** (`.mcp.json`), HTTP:
 ```json
@@ -90,6 +100,7 @@ those names or the request's own host. Anything else gets `403 Forbidden`.
 |--------|--------|
 | `--http` | Serve Streamable HTTP instead of stdio. |
 | `--urls <url[;url]>` | HTTP listen addresses. Default `http://127.0.0.1:3002`. A non-loopback address must be given here. |
+| `--allowed-host <name>` | A host name HTTP requests may use, besides loopback and the hosts in `--urls` (repeatable). Needed for remote use. |
 | `--allow-root <dir>` | Let the run tools read files below `<dir>` (repeatable). |
 | `--allow-network` | Let the run tools read over `http` and `https`. |
 | `--timeout <seconds>` | Time limit for each run, compile and validate call. Default 30. |
@@ -116,8 +127,17 @@ or import one with `xsl:include`, `xsl:import`, `xsl:use-package` or a schema im
   `https`. With either option on, these tools report `openWorldHint: true`.
 - No run writes files: `xsl:result-document` to a file location is refused in every configuration.
 
-A refused read is an error result naming the location and these options (the engine's code, such as `FODC0002`, or `XMCP0007` when the policy refuses before the engine reports it). Every run stops after
-`--timeout` seconds (error `XMCP0004`) and stops when the client cancels the request.
+A refused read is an error result with the engine's own code (`XTSE0165`, `FODC0002`,
+`FOUT1170` …), or `XMCP0007` when the policy refuses before the engine reports it. When the
+resource policy is what refused the read, the message also names these options. The same rules
+cover serialization parameter documents (`xsl:output/@parameter-document`,
+`xsl:result-document/@parameter-document`).
+
+Every run stops after `--timeout` seconds (error `XMCP0004`) and stops when the client cancels
+the request. The engine cannot stop the static part of a compile (`use-when`, static parameters)
+once it has started, so a compile that times out runs on to its end. The server runs at most one
+compile per processor at a time: a runaway compile holds its slot until it ends, and later
+compiles wait for a slot within their own timeout.
 
 ## XSLT versions
 
@@ -128,6 +148,12 @@ on top of the engine:
 - The declared version is the `version` argument (`"1.0"`, `"2.0"`, `"3.0"` or `"4.0"`), else the
   stylesheet's root `version` attribute (`xsl:version` on a simplified stylesheet). Without the
   argument, a nested `[xsl:]version` attribute sets the version for its subtree.
+- A `version` other than 1.0, 2.0, 3.0 or 4.0 (DocBook's `version="1.1"`, for example) asks for
+  forwards-compatible processing: elements and attributes that the version does not have are
+  not reported.
+- Guarded code is not reported: an element with an `xsl:fallback` child (the fallback is
+  checked), and code under an `xsl:if` / `xsl:when` test or a `use-when` that calls
+  `element-available()` or `function-available()`.
 - `xslt_validate` rejects a stylesheet that uses a feature newer than its declared version. Each
   finding is error `XMCP0005`, for example `xsl:iterate is not in XSLT 1.0 (added in XSLT 3.0)`.
 - `xslt_transform`, `xslt_apply` and `xslt_test` still run such a stylesheet and return the
