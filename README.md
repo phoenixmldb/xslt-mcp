@@ -136,8 +136,16 @@ cover serialization parameter documents (`xsl:output/@parameter-document`,
 Every run stops after `--timeout` seconds (error `XMCP0004`) and stops when the client cancels
 the request. The engine cannot stop the static part of a compile (`use-when`, static parameters)
 once it has started, so a compile that times out runs on to its end. The server runs at most one
-compile per processor at a time: a runaway compile holds its slot until it ends, and later
-compiles wait for a slot within their own timeout.
+compile per processor at a time: a runaway compile holds its slot until it ends. Up to four
+callers per slot wait for a slot within their own timeout; a caller that gets none, and any
+caller beyond that queue, gets `XMCP0008` ("server busy: all compile slots are in use; try
+again") at once.
+
+Errors are always results, never a failed tool call. An error the stylesheet raises keeps its
+code: `fn:error` gives its QName (`Q{urn:x}E1`, or the bare name for a standard code), and
+`xsl:message terminate="yes"` gives `XTMM9000` or its `error-code`. An unexpected failure is
+`XMCP0009`. The access hint is added only when the resource policy refused a read in that call,
+never because of the text of a message.
 
 ## XSLT versions
 

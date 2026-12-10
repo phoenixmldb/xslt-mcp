@@ -20,7 +20,11 @@ A server-only release on the 3.3.0 engines (PhoenixmlDb.Xslt 3.3.0). MCP SDK 2.4
 - **Time limit.** Each run, compile and validate call stops after `--timeout` seconds (default
   30) with error `XMCP0004`, and stops when the client cancels the request. At most one compile
   per processor runs at a time; a compile whose static part (`use-when`, static parameters)
-  runs past the timeout keeps its slot until it ends.
+  runs past the timeout keeps its slot until it ends. A call that gets no slot, or finds the
+  waiting queue (four callers per slot) full, gets `XMCP0008` "server busy".
+- **Errors are results.** Every tool returns errors as results. `fn:error` keeps its QName as
+  the code (`Q{urn:x}E1`), `xsl:message terminate="yes"` gives `XTMM9000` or its `error-code`,
+  and an unexpected failure is `XMCP0009`.
 - **`xslt_apply` parameters apply to that call only.** A parameter set in one call is not
   in effect in the next call with the same handle.
 - **Compile handles** belong to the server process, not to a session. The cache keeps 256
